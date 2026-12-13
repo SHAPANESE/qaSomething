@@ -131,8 +131,9 @@ export async function runSandboxed(
   }
   const uid = process.getuid?.() ?? 1000;
   const gid = process.getgid?.() ?? 1000;
+  const writableTmpfs = `uid=${uid},gid=${gid},mode=0755`;
   const setup =
-    'for item in /opt/qa/node_modules/* /opt/qa/node_modules/.bin; do [ ! -e "$item" ] || ln -s "$item" node_modules/; done; exec "$@"';
+    'set -e; for item in /opt/qa/node_modules/* /opt/qa/node_modules/.bin; do [ ! -e "$item" ] || ln -s "$item" node_modules/; done; exec "$@"';
   try {
     return await execa(
       "docker",
@@ -153,11 +154,11 @@ export async function runSandboxed(
         "--memory=2g",
         "--shm-size=256m",
         "--tmpfs",
-        "/tmp:exec",
+        "/tmp:exec,mode=1777",
         "--tmpfs",
-        "/workspace/node_modules:exec",
+        `/workspace/node_modules:exec,${writableTmpfs}`,
         "--tmpfs",
-        "/workspace/test-results",
+        `/workspace/test-results:${writableTmpfs}`,
         "--env",
         "HOME=/tmp",
         "--env",
