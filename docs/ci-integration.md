@@ -14,7 +14,7 @@ Template workflow: [`docs/ci/qa-gate.yml`](ci/qa-gate.yml) — copy into your ap
 | **1 — Deterministic suite** | every PR         | the trusted Playwright tests (`playwright test`)                                        | ✅ yes — gates the merge                              |
 | **Trust gate**              | every PR         | `qa-agent verify --all --json` — quarantine + mutation polarity on the tests themselves | ✅ yes — blocks a PR that adds a hollow or flaky test |
 | **3 — Triage**              | on failure       | `qa-agent triage --all` — classify each failure (drift / regression / flaky)            | annotation only                                       |
-| **2 — Agentic maintenance** | nightly / manual | `qa-agent run … --ticket …` generates tests for review                                 | ❌ no — off the critical path                         |
+| **2 — Agentic maintenance** | nightly / manual | `qa-agent run … --ticket …` generates tests for review                                  | ❌ no — off the critical path                         |
 
 Set `QA_TICKET_FILE` to the path of a ticket or acceptance criteria file in the app repository.
 Provide `Dockerfile.qa` with the dependencies described in [Safety](../README.md#safety).
