@@ -23,11 +23,13 @@ or it is reported as `inconclusive`. No false greens, no invented bugs.
 | Run the same task on several browsers / viewports              | `task matrix`                                       |
 | Contract-test an API from its OpenAPI / GraphQL spec           | `api`                                               |
 | Work a ticket end to end: plan → tests → run → bugs → sign-off | [Casebook workflow](#casebook-workflow-for-tickets) |
+| Set up QA agents for my own project                            | [Project QA agents](#project-qa-agents)             |
 
 ## Quick start
 
 Requirements: Node 22+, pnpm, Git, Playwright, and either Claude Code
 (`--subscription`) or an Anthropic API key.
+Agent exploration also needs a [local Docker image](#safety) that can start the app.
 
 ```bash
 pnpm install && pnpm build
@@ -48,7 +50,7 @@ session. It is copied into `.qa-agent/auth/`, which ignores itself in Git.
   "version": 1,
   "id": "task-double-submit",
   "goal": "Try to create one task twice with a double submit",
-  "target": { "baseUrl": "https://staging.example.test" },
+  "target": { "baseUrl": "http://localhost:3000" },
   "oracle": "One user submission creates exactly one task.",
   "attempts": 3,
 }
@@ -168,6 +170,36 @@ Project-specific notes (hosts, domain map, reference tickets) go in a
 `LOCAL.md` next to a skill's `SKILL.md`. The skill reads it when present, and
 Git ignores it so client details never reach this repo.
 
+## Project QA agents
+
+Create a planner, an explorer, and a verifier for a project:
+
+```bash
+node dist/index.js agents create --repo /path/to/app
+```
+
+Ask your coding client to use `qa-planner` to turn a ticket into task or feature
+manifests, `qa-explorer` to run an approved task, or `qa-verifier` to review its
+evidence. The command writes project-level [Claude Code Markdown](https://code.claude.com/docs/en/sub-agents)
+and [Codex TOML](https://learn.chatgpt.com/docs/agent-configuration/subagents). It
+preserves existing agent files. Use `--format claude` or `--format codex` for one client.
+This checkout includes the three profiles. They reuse the existing QA skills
+when present, so the casebook, live exploration, and structured tasks keep their
+own workflows and share the same evidence standards.
+
+Create one specialist with a QA brief already in the app repo:
+
+```bash
+node dist/index.js agents create --repo /path/to/app --role verifier \
+  --name qa-permissions --brief docs/qa/permissions.md
+```
+
+The profile references the brief by path. The generator does not run the agents.
+Exploration uses the configured QA runner and its supervision checkpoints.
+For a handoff from `task explore --json`, use `repoPath` as the isolated repository
+and `replayTaskFile` as the manifest. Use `verification.findingEvidence` to find
+the reviewed attempt, action, assertion, or request.
+
 ## Supervised mode
 
 Exploration can run on its own while a QA stays the decision owner:
@@ -183,32 +215,47 @@ node dist/index.js task explore --repo /path/to/app \
 - The QA reviews the final action sequence before Playwright runs it, and
   accepts or rejects each reproducible finding.
 - At each checkpoint: approve once, approve the category for the session, deny
-  (the agent revises), or pause. Resume with `task resume` and the same options.
+  (the agent revises), or pause. Resume with `task resume`, the same task and
+  supervision settings, and the isolated workspace printed at startup as `--repo`.
+  Use the reported resume task path as `--file`.
+  The checkpoint keeps prior observations and the step budget. A pending action
+  is reviewed before it runs, and a pending finding is reviewed against the evidence already saved.
 - With `--json` there is no prompt: a needed approval pauses the run.
 
-Decisions are logged in `.qa-agent/task-work/<task-id>/supervision.json`. Human
+Decisions are logged in `.qa-agent/task-work/<task-id>/<run-id>/supervision.json`. Human
 approval never bypasses the safety, repetition, mutation or evidence gates.
 
 ## Safety
 
-- **App source is read-only during runs.** Git-backed guardrails revert agent
-  writes outside the allowed directories and keep work that was already dirty.
+Exploration runs in a disposable copy of tracked files with a local Docker image.
+Set `QA_AGENT_SANDBOX_IMAGE` to a prebuilt image with Bash, Node, the app dependencies
+and Playwright in `/opt/qa/node_modules`, and the required browsers installed.
+For a working example, build the included fixture image.
+
+```bash
+docker build -f fixtures/task-app/Dockerfile.qa -t qa-agent-fixture fixtures/task-app
+export QA_AGENT_SANDBOX_IMAGE=qa-agent-fixture
+```
+
+The CLI prints the workspace path. Open that workspace to review or replay generated
+tests. Files you add to the live checkout are independent of the isolated copy.
+
+- **Exploration requires Docker.** Model commands and their Playwright tests run
+  without host environment variables or external network access. The app starts
+  inside the same container, normally from Playwright's `webServer` configuration.
+  Shell probes that start an app must use it within the same command.
+  Use loopback URLs and a repo-relative `storageState` with test credentials only.
 - **Risky actions are denied by default:** payments, external messages, user
   administration. Every action has a risk category, and deny beats allow. The
   action's code is screened too, so a "read" that pays or navigates to another
   host is rejected.
 - **Shell commands are restricted:** local HTTP URLs only; no remote Git,
   package installs or recursive deletes. Install dependencies before a run.
-- **Secrets stay out:** agent commands and generated specs run without
-  environment variables that look like secrets (`*KEY*`, `*TOKEN*`, `AWS_*`,
-  `DATABASE_URL`…). In `--subscription` mode the inner `claude -p` has no tools
-  and no MCP servers.
-- **Request budget:** `safety.maxRequests` caps browser requests per task.
-- **Use test or staging.** Never point exploratory write tasks at production.
-
-These are pattern-based guardrails, not a sandbox. A prompt-injected agent can
-get around them (for example, with a URL built at runtime). For real isolation,
-run it in a container with no secrets and egress limited to the app under test.
+- **Request budget:** `safety.maxRequests` aborts further intercepted HTTP requests
+  in each browser attempt. Service workers are disabled when filtering is active.
+  Docker enforces the external network boundary independently of Playwright.
+- **User-authored replays** outside these workspaces still run locally. Unexpected
+  source changes make the result inconclusive and are left in place for review.
 
 ## Reference
 
@@ -298,7 +345,7 @@ rejected. `coverage.matrix` replays verified browser specs on each profile.
 
 ```bash
 # Re-run a task without AI. Needs repo-relative `spec` and `mutationSpec`;
-# after `task explore`, pass .qa-agent/task-work/<id>/task.generated.json.
+# After `task explore`, use its isolated --repo and reported replay task path.
 node dist/index.js task run --repo . --file qa-tasks/regression.json --json
 
 # List tasks by impact × probability, so CI runs critical flows first
@@ -311,6 +358,35 @@ node dist/index.js task matrix --repo . --file qa-tasks/checkout.json
 node dist/index.js api --repo . --spec openapi.yaml --url https://staging.example.test
 ```
 
+Task mutations must record the failed assertion. Recompile older generated specs
+with `task compile` before relying on a replay verdict. Preparation, request-policy
+and cleanup failures are inconclusive. The API command exits with code `2` when
+it could not verify the contract.
+
+Projects can set `preflightSpec` in `qa-agent.config.json` to a repo-relative
+Playwright spec that checks startup, the test session, and the entry screen.
+It runs before the model on exploration and before attempts on replay. A failed
+check produces an environment issue and saves `preflight.log`. Keep this spec
+free of app writes so each browser run starts clean.
+
+### Evaluate the exploratory agent
+
+With the local fixture Docker image from Safety, run:
+
+```bash
+pnpm evals:agent --subscription
+```
+
+The pilot runs three fresh explorations against each variant of the 80-character
+title boundary. A correct verdict must also flip when the generated spec is replayed
+against the opposite fixture. The report records whether the assertion was reached,
+whether the request budget held, the number of steps, and first, any, and all-run
+success, with links to the underlying artifacts. It lives under
+`.qa-agent/agent-evals/`. Omit `--subscription` to use the Anthropic API.
+
+Finding reviews include links to the failing attempt's evidence and log, with
+the last browser action, failed assertion, and related request when available.
+
 Run `node dist/index.js --help` for everything else.
 
 ### Where files go
@@ -318,7 +394,7 @@ Run `node dist/index.js --help` for everything else.
 ```text
 .qa-agent/
   auth/                    # copied storage state, Git-ignored, chmod 600
-  task-work/<task-id>/     # task.json, sequence.json, sequence.min.json,
+  task-work/<task-id>/<run-id>/ # task.json, sequence.json, sequence.min.json,
                            # trajectory.json, supervision.json
   task-runs/<run-id>/      # task.json, attempt-N.log, result.json
   feature-runs/            # plan.json, result.json, report.md

@@ -9,6 +9,13 @@ const dir = path.dirname(fileURLToPath(import.meta.url));
 // The ticket (TASK-7 AC3) caps a title at 80 characters. The server uses 100.
 const TITLE_MAX = 80;
 const PLANTED_MAX = 100;
+const fixtureSettings = await readFile(path.join(dir, ".qa-agent", "fixture-settings.json"), "utf8").catch(
+  (error) => {
+    if (error.code !== "ENOENT") throw error;
+    return "{}";
+  },
+);
+const titleLimit = JSON.parse(fixtureSettings).titleLimit ?? PLANTED_MAX;
 
 const server = createServer(async (req, res) => {
   if (req.method === "GET" && (req.url === "/" || req.url === "/index.html")) {
@@ -36,10 +43,9 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    // PLANTED BUG (ticket AC3): the limit must be TITLE_MAX (80). This uses
-    // PLANTED_MAX (100), so a 90-char title is wrongly accepted. A boundary
-    // test for AC3 exposes it — the agent should file a finding, not a green test.
-    if (trimmed.length > PLANTED_MAX) {
+    // The default fixture plants the AC3 defect. The agent pilot also replays
+    // the same test against a fixture that enforces the correct limit.
+    if (trimmed.length > titleLimit) {
       res.writeHead(400, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: false, error: `Title must be ${TITLE_MAX} characters or fewer` }));
       return;

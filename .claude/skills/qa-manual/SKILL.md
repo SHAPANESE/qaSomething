@@ -1,6 +1,6 @@
 ---
 name: qa-manual
-description: Use to execute QA cases by live-driving the browser via Playwright MCP tools directly — no test code written or persisted, just navigate/click/type/observe like a human tester. Reads .qa-agent/cases.md when available (or works ad hoc from scenarios given in the request), records pass/fail per case with real evidence, and routes violations straight to qa-bug. Triggers on "test this manually", "check this in the browser", "do a manual/exploratory pass", "walk through this scenario", or when the user wants live verification without authoring persistent Playwright specs.
+description: Use to execute QA cases by live-driving the browser via Playwright MCP tools. Reads .qa-agent/cases.md or the requested scenarios, records verdicts with real evidence, and sends candidate findings to qa-adjudicate. Triggers on "test this manually", "check this in the browser", or "walk through this scenario".
 ---
 
 # qa-manual — drive the browser live, no code
@@ -68,8 +68,8 @@ scenario before it's worth automating.
    a run record to `<repo>/.qa-agent/runs/<ISO-date>-manual.json`:
    `{ "date": "<ISO8601>", "method": "manual-playwright", "results": [ { "caseId": "TC-...", "outcome": "pass|fail|blocked", "evidence": "<quoted proof>" } ] }`
    (no casebook in play → skip this, just report the verdicts inline).
-5. Any violation → go straight to `qa-bug` (skip `qa-triage`: a live-observed failure
-   isn't flaky/locator-drift, those categories only exist for automated specs).
+5. Hand a candidate violation and its evidence to `qa-adjudicate` for review.
+   Use `qa-triage` for failures in authored or replayed specs.
 6. At the end of the pass, either run those reverts, or report the residue with its close
    condition so it is a copy-paste for whoever cleans it — never a note saying test data
    was left somewhere. Residue with no revert statement becomes archaeology within a week.

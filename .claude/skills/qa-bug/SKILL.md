@@ -10,32 +10,36 @@ ticket, not the app.
 
 Validity, reachability and user impact are decided in `qa-adjudicate`, not here — arrive with the
 rung and the cost already derived. If you do not have them, that skill runs first.
+For a structured task, link the adjudicated assertion and attempt using
+`findingEvidence`; record the task ID and expected behavior when there is no case ID.
 
 ## Steps
 
-1. Identify the case (`TC-...`) and its acceptance criterion from `cases.md`.
+1. Identify the case (`TC-...`) and its acceptance criterion from `cases.md`. For
+   a standalone task, use its ID, oracle, and adjudicated evidence.
 2. Run **Gates**. If one fails, either fix the finding or drop it — say which.
 3. Capture and annotate the evidence — see **Capturing the evidence**. Save it into
    `<casebook>/findings/` so the citation in the report points at a file that exists.
 4. Write `<casebook>/findings/<TICKET>-bug-<n>.md` — see **The format**, **Length** and
    **Writing the Evidence section**.
 5. Run **the delete pass**.
-6. Set that case's `status` to `bug` in `cases.md`.
-7. Post it to the tracker (Linear via MCP, or Jira) **only after the user confirms**, then attach
-   the capture. Write it in English even when the working conversation is in another language.
-8. Report the finding path, the case it links to, and the comment id if posted.
+6. Set the linked case's `status` to `bug` if the result belongs to the casebook.
+7. Publish the finding and its evidence only when the user specifies the destination and
+   confirms publication. Use the agreed reporting language, defaulting to English.
+8. Report the finding path, its case or task ID, and the published link or ID if available.
 
 ## Gates — run these BEFORE writing anything up
 
 Each of these has killed a real finding. Skipping them is how a bug gets bounced.
 
-1. **Is it already raised?** Search the ticket thread for the mechanism, not just the title.
-   Someone may have raised it, or business may have already ruled on it.
+1. **Is it already raised?** Search available findings and ticket context for the mechanism.
+   Record when that context is unavailable.
 2. **Has business already accepted it?** A behaviour ruled "working as intended" is not a bug,
    however wrong it looks. If tempted to argue the ruling covers a narrower case than it says,
    that distinction is usually too fine — drop it.
-3. **Is it caused by the change under test?** `git grep` the mechanism on the branch and on
-   `main`. Zero hits on main = new. Present on both = pre-existing, file it elsewhere and say so.
+3. **Is it caused by the change under test?** When both environments are available, replay the
+   same test on `main` and the candidate under equivalent conditions. Report what each run did.
+   If the base was unavailable, record that the regression status is unknown.
 4. **Is it reachable on real, unseeded data?** Count the affected rows in a live payload or with
    SQL. A defect that only exists under seeding gets deprioritised, correctly. State the number.
 5. **Does the evidence exist on disk?** Open the file you are about to cite. A finding citing a
@@ -58,8 +62,7 @@ Evidence is a tangible artefact and nothing else — an image, a console excerpt
 query result. Never a provenance line, never your method. Read `references/evidence.md`
 before writing that section.
 
-When you are ready to capture and post, read `references/capture-and-post.md` — the annotated
-capture and the Linear upload are both already-written tools with traps that have bitten.
+Read `references/capture-and-post.md` for the annotated capture and optional publication.
 
 ## Section allowlist — anything that is not one of these is deleted
 
@@ -73,7 +76,7 @@ Where the cut content goes instead:
   no data exposure beyond reconnaissance").
 - **Affected list (endpoints, screens, rows)** → one line inside Evidence, names only, no table.
 - **Suggested fix** → one clause inside RCA, or nothing. The fix is the developer's call.
-- **Related tickets** → a Linear relation, not a paragraph.
+- **Related tickets** → record their IDs or links with the case.
 - **How it was found** → the casebook. It is not evidence, and it is not a section. Only name a
   tool in Evidence when the reader needs it to re-run the artefact you pasted.
 
@@ -131,6 +134,4 @@ the user asks.
 
 ## Hard-won rules (from past runs)
 
-- Linear tickets, comments and findings are always English, even when the chat is Spanish.
 - Comments run about 8-10 lines. Keep the evidence and the ask, cut the rest.
-- To attach an image: prepare, `curl PUT` with every signed header, finalize, then embed the bare `assetUrl` as markdown.

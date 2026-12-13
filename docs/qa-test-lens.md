@@ -3,7 +3,7 @@
 Every QA entry point (`qa`, `qa-plan`, `qa-manual`, `qa-explore`) asks ONE question
 before it plans or executes anything: **what kind of test does the user want?**
 
-The answer is the *lens*. It decides which scenario categories get depth, which
+The answer is the _lens_. It decides which scenario categories get depth, which
 surface produces the evidence, and what a finding has to prove to be filable.
 
 ## The question
@@ -40,12 +40,12 @@ in a payload is not a defect they can hit.
 
 ## What each lens means
 
-| Lens | Categories that get depth (qa-plan PHASE 2) | Evidence surface | Filing bar |
-|---|---|---|---|
-| UI | happy, negative, boundary, state, interruption, a11y, i18n | Browser screenshot of the real screen | Reproducible with plain clicks and the product's own filters. `force`, `evaluate`, injected responses, direct `scrollTop` = reachability NOT proven |
-| API | contract, negative, boundary, idempotency, data-integrity, concurrency | Request/response pair, status code, schema diff | The contract (ticket AC / OpenAPI) is the oracle. No spec for the endpoint = a gap, record it |
-| Security | security, state, data-integrity, contract — lead with **IDOR**: can user A read or write user B's record by id? then privilege escalation, then exposure | Two-persona run: the blocked call AND a 403/404 control | Never file on an injected response or an invalid body. Pair every block with a positive control that proves the control is alive |
-| Full sweep | all of the above | All three | Run UI first — it changes what is worth probing at the other two layers |
+| Lens       | Categories that get depth (qa-plan PHASE 2)                                                                                                              | Evidence surface                                        | Filing bar                                                                                                                                          |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| UI         | happy, negative, boundary, state, interruption, a11y, i18n                                                                                               | Browser screenshot of the real screen                   | Reproducible with plain clicks and the product's own filters. `force`, `evaluate`, injected responses, direct `scrollTop` = reachability NOT proven |
+| API        | contract, negative, boundary, idempotency, data-integrity, concurrency                                                                                   | Request/response pair, status code, schema diff         | The contract (ticket AC / OpenAPI) is the oracle. No spec for the endpoint = a gap, record it                                                       |
+| Security   | security, state, data-integrity, contract — lead with **IDOR**: can user A read or write user B's record by id? then privilege escalation, then exposure | Two-persona run: the blocked call AND a 403/404 control | Never file on an injected response or an invalid body. Pair every block with a positive control that proves the control is alive                    |
+| Full sweep | all of the above                                                                                                                                         | All three                                               | Run UI first — it changes what is worth probing at the other two layers                                                                             |
 
 ## The UI-first rule (applies to every lens)
 
@@ -62,7 +62,7 @@ Even under the API and Security lenses:
 
 - `state.json` — add `"lens": "ui" | "api" | "security" | "full"` to the ticket entry.
 - `plan.md` — first line after the title: `Lens: <lens> — <one line on what that
-  excludes>`.
+excludes>`.
 - The sign-off in `qa-report` states the lens and lists what the other lenses would
   have covered, as uncovered scope.
 

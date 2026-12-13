@@ -1,13 +1,17 @@
-import { access, mkdir, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { RunConfig } from "../config.js";
-import type { Model } from "../model.js";
+import { describeModelFailure, type Model } from "../model.js";
+import { formatObservation } from "../loop.js";
 import { parseAction } from "../parse.js";
 import { runCommand } from "../shell.js";
 import type { Message, Step } from "../types.js";
 import type { TestRunner } from "../verify.js";
 import { isGitRepo, listChangedPaths, revertDisallowedChanges } from "../workspace.js";
-import { runTask, type TaskMutationProof, type TaskRunResult } from "./runner.js";
+import { SANDBOX_PLAYWRIGHT_OUTPUT } from "../sandbox.js";
+import { oracleFailureKey, runTask, type TaskMutationProof, type TaskRunResult } from "./runner.js";
+import { runPreflight, type PreflightResult } from "./preflight.js";
 import type { QATask } from "./schema.js";
 import { compileSequence, loadTaskSequence, type TaskSequence } from "./sequence.js";
 import { shrinkSequence, type ShrinkResult } from "./shrinker.js";
@@ -21,8 +25,10 @@ import {
 
 export interface TaskAgentResult {
   finished: boolean;
+  repoPath?: string;
   finalSpec: string;
   replayTaskFile: string;
+  preflight?: PreflightResult;
   steps: Step[];
   verification?: TaskRunResult;
   mutation?: TaskMutationProof;
@@ -31,7 +37,19 @@ export interface TaskAgentResult {
   approvalLogFile?: string;
   findingReview?: ApprovalDecision;
   stoppedReason?: string;
+  modelUnavailable?: true;
   workspaceDir: string;
+}
+
+type PendingCheckpoint =
+  | { kind: "turn"; assistant: string }
+  | { kind: "finding"; verification: TaskRunResult; shrink?: ShrinkResult };
+
+interface TaskCheckpoint {
+  version: 1;
+  messages: Message[];
+  next: PendingCheckpoint;
+  preflight?: PreflightResult;
 }
 
 function taskSystemPrompt(config: RunConfig): string {
@@ -41,7 +59,7 @@ Protocol: emit exactly one fenced bash block per turn, or one fenced done block.
 
 Rules:
 - Application source is read-only. Write only under ${config.allowedWriteDirs.join(", ")}.
-- Use Playwright code as your browser action. Probes are disposable; the final artifact is a deterministic Playwright test.
+- Use Playwright code as your browser action. Probes are disposable; the final artifact is a deterministic Playwright test.${config.sandbox === undefined ? "" : `\n- Use --output ${SANDBOX_PLAYWRIGHT_OUTPUT} when running Playwright tests.`}
 - Observe behavior through assertions, network, console, DOM, and screenshots where useful.
 - Use semantic locators and Playwright auto-waiting; never use arbitrary sleeps.
 - Do not invent expected behavior. Use the task oracle when present; otherwise only assert objective consistency.
@@ -73,21 +91,36 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-function failureFingerprint(result: { errorText?: string; output: string }): string {
-  return (result.errorText ?? result.output)
-    .replace(/\d+(?:\.\d+)?(?:ms|s)\b/g, "<time>")
-    .replace(/\\/g, "/")
-    .trim()
-    .slice(0, 1_000);
+async function resumeWorkspace(parent: string, task: QATask) {
+  const paused: string[] = [];
+  for (const entry of await readdir(parent, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^run-[a-z0-9]+$/i.test(entry.name)) continue;
+    const directory = path.join(parent, entry.name);
+    if (!(await exists(path.join(directory, "paused")))) continue;
+    const original: unknown = JSON.parse(await readFile(path.join(directory, "task.json"), "utf8"));
+    if (isDeepStrictEqual(original, JSON.parse(JSON.stringify(task)))) paused.push(directory);
+  }
+  if (paused.length !== 1)
+    throw new Error("Resume needs exactly one paused run with the same task and supervision settings.");
+  const directory = paused[0]!;
+  const marker = path.join(directory, "paused");
+  const saved = await readFile(marker, "utf8");
+  // Empty markers were written by earlier versions and keep their workspace-only resume.
+  const checkpoint = saved === "" ? undefined : (JSON.parse(saved) as TaskCheckpoint);
+  if (checkpoint !== undefined && checkpoint.version !== 1)
+    throw new Error("Unsupported task checkpoint version.");
+  const steps =
+    checkpoint === undefined
+      ? []
+      : (JSON.parse(await readFile(path.join(directory, "trajectory.json"), "utf8")) as Step[]);
+  await unlink(marker);
+  return { directory, saved, checkpoint, steps };
 }
 
-function sameFailure(
-  baseline: { errorText?: string; output: string },
-  candidate: { errorText?: string; output: string },
-): boolean {
-  const expected = failureFingerprint(baseline);
-  const actual = failureFingerprint(candidate);
-  return expected.length > 0 && actual === expected;
+async function savePaused(directory: string, contents: string): Promise<void> {
+  const temporary = path.join(directory, "paused.next");
+  await writeFile(temporary, contents, "utf8");
+  await rename(temporary, path.join(directory, "paused"));
 }
 
 export async function runTaskAgent(args: {
@@ -95,20 +128,47 @@ export async function runTaskAgent(args: {
   task: QATask;
   config: RunConfig;
   runner: TestRunner;
+  resume?: boolean;
   onStep?: (step: Step) => void;
   approvalHandler?: ApprovalHandler;
 }): Promise<TaskAgentResult> {
   const { model, task, config, runner, onStep, approvalHandler } = args;
-  const finalSpec = `tests/qa-generated/${task.id}.spec.ts`;
+  const parent = path.join(config.repoPath, ".qa-agent", "task-work", task.id);
+  await mkdir(parent, { recursive: true });
+  const resumed = args.resume === true ? await resumeWorkspace(parent, task) : undefined;
+  const workspaceAbs = resumed?.directory ?? (await mkdtemp(path.join(parent, "run-")));
+  const pending = resumed?.checkpoint?.next;
+  const workspaceDir = path.relative(config.repoPath, workspaceAbs).split(path.sep).join("/");
+  const specDir = `tests/qa-generated/${task.id}/${path.basename(workspaceAbs)}`;
+  const finalSpec = `${specDir}/${task.id}.spec.ts`;
   const finalSpecAbs = path.join(config.repoPath, finalSpec);
-  const mutationSpec = `tests/qa-generated/${task.id}.mutation.spec.ts`;
+  const mutationSpec = `${specDir}/${task.id}.mutation.spec.ts`;
   const mutationSpecAbs = path.join(config.repoPath, mutationSpec);
-  const workspaceDir = `.qa-agent/task-work/${task.id}`;
-  const workspaceAbs = path.join(config.repoPath, workspaceDir);
-  const sequenceFile = path.join(workspaceAbs, "sequence.json");
+  const probeDir = `${workspaceDir}/probes`;
+  const sequenceFile = path.join(config.repoPath, probeDir, "sequence.json");
   const replayTaskFile = path.join(workspaceAbs, "task.generated.json");
-  await mkdir(workspaceAbs, { recursive: true });
+  await mkdir(path.dirname(sequenceFile), { recursive: true });
   await writeFile(path.join(workspaceAbs, "task.json"), JSON.stringify(task, null, 2) + "\n", "utf8");
+  const preflight =
+    pending?.kind === "finding"
+      ? resumed?.checkpoint?.preflight
+      : config.preflightSpec === undefined
+        ? undefined
+        : await runPreflight(config.repoPath, config.preflightSpec, runner, workspaceAbs);
+  if (preflight?.passed === false) {
+    if (resumed !== undefined) await savePaused(workspaceAbs, resumed.saved);
+    return {
+      finished: false,
+      repoPath: config.repoPath,
+      finalSpec,
+      replayTaskFile: path.relative(config.repoPath, replayTaskFile).split(path.sep).join("/"),
+      steps: resumed?.steps ?? [],
+      ...(resumed === undefined ? {} : { paused: true }),
+      preflight,
+      stoppedReason: "Project preflight failed. See preflight.log.",
+      workspaceDir,
+    };
+  }
 
   let supervision: SupervisionController | undefined;
   if (task.supervision !== undefined) {
@@ -116,47 +176,117 @@ export async function runTaskAgent(args: {
       repoPath: config.repoPath,
       taskId: task.id,
       policy: task.supervision,
+      directory: workspaceAbs,
       ...(approvalHandler === undefined ? {} : { handler: approvalHandler }),
     });
   }
 
-  const messages: Message[] = [
-    { role: "user", content: taskPrompt(task, config.repoPath, finalSpec, workspaceDir) },
+  const messages: Message[] = resumed?.checkpoint?.messages ?? [
+    {
+      role: "user",
+      content: taskPrompt(
+        task,
+        config.sandbox === undefined ? config.repoPath : "/workspace",
+        finalSpec,
+        probeDir,
+      ),
+    },
   ];
-  const steps: Step[] = [];
+  const steps = resumed?.steps ?? [];
+  let pendingAssistant = pending?.kind === "turn" ? pending.assistant : undefined;
+  if (pendingAssistant !== undefined) {
+    // The waiting turn already appears in the saved trace. Continue it once.
+    messages.pop();
+    steps.pop();
+  }
   const gitBacked = await isGitRepo(config.repoPath);
   const preexistingDirty: ReadonlySet<string> = gitBacked
     ? new Set(await listChangedPaths(config.repoPath))
     : new Set();
 
+  const baseResult = {
+    repoPath: config.repoPath,
+    finalSpec,
+    steps,
+    workspaceDir,
+    replayTaskFile: path.relative(config.repoPath, replayTaskFile).split(path.sep).join("/"),
+    ...(preflight === undefined ? {} : { preflight }),
+    ...(supervision === undefined
+      ? {}
+      : { approvalLogFile: path.relative(config.repoPath, supervision.auditFile).split(path.sep).join("/") }),
+  };
+  const saveTrace = () =>
+    writeFile(path.join(workspaceAbs, "trajectory.json"), JSON.stringify(steps, null, 2) + "\n", "utf8");
   const stopForApproval = async (
+    next: PendingCheckpoint,
     reason: string,
     extra: Partial<Pick<TaskAgentResult, "verification" | "mutation" | "findingReview">> = {},
   ): Promise<TaskAgentResult> => {
-    await writeFile(
-      path.join(workspaceAbs, "trajectory.json"),
-      JSON.stringify(steps, null, 2) + "\n",
-      "utf8",
-    );
-    return {
-      finished: false,
-      paused: true,
-      finalSpec,
-      replayTaskFile: path.relative(config.repoPath, replayTaskFile).split(path.sep).join("/"),
-      steps,
-      stoppedReason: reason,
-      workspaceDir,
-      ...(supervision === undefined
-        ? {}
-        : {
-            approvalLogFile: path.relative(config.repoPath, supervision.auditFile).split(path.sep).join("/"),
-          }),
-      ...extra,
+    const checkpoint: TaskCheckpoint = {
+      version: 1,
+      messages,
+      next,
+      ...(preflight === undefined ? {} : { preflight }),
     };
+    await saveTrace();
+    await savePaused(workspaceAbs, JSON.stringify(checkpoint, null, 2) + "\n");
+    return { ...baseResult, finished: false, paused: true, stoppedReason: reason, ...extra };
   };
 
-  for (let index = 0; index < config.maxSteps; index++) {
-    const assistant = await model.generate(taskSystemPrompt(config), messages);
+  const finishVerification = async (
+    verification: TaskRunResult,
+    shrink?: ShrinkResult,
+  ): Promise<TaskAgentResult> => {
+    let findingReview: ApprovalDecision | undefined;
+    if (verification.status === "failed" && supervision !== undefined) {
+      findingReview = await supervision.requestFinding(
+        JSON.stringify(
+          {
+            taskId: task.id,
+            classification: verification.classification,
+            reason: verification.reason,
+            artifactsDir: verification.artifactsDir,
+            evidence: verification.findingEvidence,
+          },
+          null,
+          2,
+        ),
+      );
+      if (findingReview.outcome === "pause") {
+        return stopForApproval(
+          { kind: "finding", verification, ...(shrink === undefined ? {} : { shrink }) },
+          `Paused with a technically verified finding awaiting human review (${findingReview.id}).`,
+          { verification, findingReview },
+        );
+      }
+    }
+    await saveTrace();
+    await supervision?.complete();
+    return {
+      ...baseResult,
+      finished: true,
+      verification,
+      ...(verification.mutation === undefined ? {} : { mutation: verification.mutation }),
+      ...(shrink === undefined ? {} : { shrink }),
+      ...(findingReview === undefined ? {} : { findingReview }),
+    };
+  };
+  if (pending?.kind === "finding") return finishVerification(pending.verification, pending.shrink);
+
+  for (let index = steps.length; index < config.maxSteps; index++) {
+    let assistant: string;
+    try {
+      assistant = pendingAssistant ?? (await model.generate(taskSystemPrompt(config), messages));
+      pendingAssistant = undefined;
+    } catch (error) {
+      await saveTrace();
+      return {
+        ...baseResult,
+        finished: false,
+        modelUnavailable: true,
+        stoppedReason: describeModelFailure(model, error),
+      };
+    }
     messages.push({ role: "assistant", content: assistant });
     const action = parseAction(assistant);
 
@@ -167,7 +297,7 @@ export async function runTaskAgent(args: {
       if (!(await exists(sequenceFile))) {
         messages.push({
           role: "user",
-          content: `[COMPLETION GATE] ${workspaceDir}/sequence.json does not exist. Continue working and describe the final semantic sequence before finishing.`,
+          content: `[COMPLETION GATE] ${probeDir}/sequence.json does not exist. Continue working and describe the final semantic sequence before finishing.`,
         });
         continue;
       }
@@ -205,6 +335,7 @@ export async function runTaskAgent(args: {
         const approval = await supervision.requestSequence(JSON.stringify(sequence, null, 2));
         if (approval.outcome === "pause") {
           return stopForApproval(
+            { kind: "turn", assistant },
             `Paused before browser execution. Review approval ${approval.id} and resume the task.`,
           );
         }
@@ -217,6 +348,11 @@ export async function runTaskAgent(args: {
         }
       }
       await mkdir(path.dirname(finalSpecAbs), { recursive: true });
+      await writeFile(
+        path.join(workspaceAbs, "sequence.json"),
+        JSON.stringify(sequence, null, 2) + "\n",
+        "utf8",
+      );
       const compileOptions = {
         ...(task.target?.baseUrl === undefined ? {} : { baseUrl: task.target.baseUrl }),
         ...(task.target?.storageState === undefined ? {} : { storageState: task.target.storageState }),
@@ -233,16 +369,11 @@ export async function runTaskAgent(args: {
       };
       await writeFile(replayTaskFile, JSON.stringify(verificationTask, null, 2) + "\n", "utf8");
 
-      const verificationRuns: Awaited<ReturnType<TestRunner>>[] = [];
       let verification = await runTask({
         repoPath: config.repoPath,
         task: verificationTask,
         allowedWriteDirs: config.allowedWriteDirs,
-        runner: async (spec) => {
-          const result = await runner(spec);
-          verificationRuns.push(result);
-          return result;
-        },
+        runner,
       });
       if (verification.status === "inconclusive") {
         messages.push({
@@ -255,87 +386,40 @@ export async function runTaskAgent(args: {
         continue;
       }
       let shrink: ShrinkResult | undefined;
-      if (verification.status === "failed" && sequence.actions.length > 1) {
-        const baseline = verificationRuns.find((run) => !run.passed && run.inconclusive !== true);
-        if (baseline !== undefined) {
-          shrink = await shrinkSequence(sequence, async (candidate) => {
-            await writeFile(finalSpecAbs, compileSequence(candidate, compileOptions), "utf8");
-            const result = await runner(finalSpecAbs);
-            return !result.passed && result.inconclusive !== true && sameFailure(baseline, result);
+      if (
+        verification.status === "failed" &&
+        verification.failureKey !== undefined &&
+        sequence.actions.length > 1
+      ) {
+        const baseline = verification;
+        shrink = await shrinkSequence(sequence, async (candidate) => {
+          await writeFile(finalSpecAbs, compileSequence(candidate, compileOptions), "utf8");
+          const result = await runner(finalSpecAbs);
+          return oracleFailureKey(result) === baseline.failureKey;
+        });
+        await writeFile(finalSpecAbs, compileSequence(shrink.sequence, compileOptions), "utf8");
+        if (shrink.removedActionIds.length > 0) {
+          const minimized = await runTask({
+            repoPath: config.repoPath,
+            task: verificationTask,
+            allowedWriteDirs: config.allowedWriteDirs,
+            runner,
           });
-          await writeFile(
-            path.join(workspaceAbs, "sequence.min.json"),
-            JSON.stringify(shrink.sequence, null, 2) + "\n",
-            "utf8",
-          );
-          await writeFile(finalSpecAbs, compileSequence(shrink.sequence, compileOptions), "utf8");
-          if (shrink.removedActionIds.length > 0) {
-            verification = await runTask({
-              repoPath: config.repoPath,
-              task: verificationTask,
-              allowedWriteDirs: config.allowedWriteDirs,
-              runner,
-            });
-            if (verification.status !== "failed") {
-              messages.push({
-                role: "user",
-                content: `[COMPLETION GATE] The minimized sequence did not preserve a consistent failure. Repair sequence.json and continue.`,
-              });
-              continue;
-            }
+          if (minimized.status === "failed" && minimized.failureKey === baseline.failureKey) {
+            verification = minimized;
+            await writeFile(mutationSpecAbs, compileSequence(shrink.sequence, compileOptions, true), "utf8");
+            await writeFile(
+              path.join(workspaceAbs, "sequence.min.json"),
+              JSON.stringify(shrink.sequence, null, 2) + "\n",
+              "utf8",
+            );
+          } else {
+            await writeFile(finalSpecAbs, compileSequence(sequence, compileOptions), "utf8");
+            shrink = undefined;
           }
         }
       }
-      let findingReview: ApprovalDecision | undefined;
-      if (verification.status === "failed" && supervision !== undefined) {
-        findingReview = await supervision.requestFinding(
-          JSON.stringify(
-            {
-              taskId: task.id,
-              classification: verification.classification,
-              reason: verification.reason,
-              artifactsDir: verification.artifactsDir,
-            },
-            null,
-            2,
-          ),
-        );
-        if (findingReview.outcome === "pause") {
-          return stopForApproval(
-            `Paused with a technically verified finding awaiting human review (${findingReview.id}).`,
-            {
-              verification,
-              ...(verification.mutation === undefined ? {} : { mutation: verification.mutation }),
-              findingReview,
-            },
-          );
-        }
-      }
-      await writeFile(
-        path.join(workspaceAbs, "trajectory.json"),
-        JSON.stringify(steps, null, 2) + "\n",
-        "utf8",
-      );
-      await supervision?.complete();
-      return {
-        finished: true,
-        finalSpec,
-        replayTaskFile: path.relative(config.repoPath, replayTaskFile).split(path.sep).join("/"),
-        steps,
-        verification,
-        ...(verification.mutation === undefined ? {} : { mutation: verification.mutation }),
-        ...(shrink === undefined ? {} : { shrink }),
-        ...(findingReview === undefined ? {} : { findingReview }),
-        ...(supervision === undefined
-          ? {}
-          : {
-              approvalLogFile: path
-                .relative(config.repoPath, supervision.auditFile)
-                .split(path.sep)
-                .join("/"),
-            }),
-        workspaceDir,
-      };
+      return finishVerification(verification, shrink);
     }
 
     if (action.kind === "none") {
@@ -367,6 +451,7 @@ export async function runTaskAgent(args: {
       steps.push(step);
       onStep?.(step);
       return stopForApproval(
+        { kind: "turn", assistant },
         `Paused before command execution. Review approval ${approval.id} and resume the task.`,
       );
     }
@@ -386,6 +471,7 @@ export async function runTaskAgent(args: {
         : await runCommand(action.command, {
             cwd: config.repoPath,
             timeoutMs: config.commandTimeoutMs,
+            ...(config.sandbox === undefined ? {} : { sandbox: config.sandbox, writable: [probeDir] }),
           });
     if (gitBacked && !result.blocked) {
       result.revertedPaths = await revertDisallowedChanges(
@@ -397,27 +483,13 @@ export async function runTaskAgent(args: {
     const step: Step = { index, assistant, action, result };
     steps.push(step);
     onStep?.(step);
-    const output = [
-      result.blocked ? `[BLOCKED] ${result.blockReason}` : `[exit ${result.exitCode}]`,
-      result.stdout ? `stdout:\n${result.stdout}` : "stdout: <empty>",
-      result.stderr ? `stderr:\n${result.stderr}` : "",
-      result.revertedPaths.length > 0 ? `reverted: ${result.revertedPaths.join(", ")}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-    messages.push({ role: "user", content: output.slice(0, config.maxOutputChars) });
+    messages.push({ role: "user", content: formatObservation(result, config.maxOutputChars) });
   }
 
-  await writeFile(path.join(workspaceAbs, "trajectory.json"), JSON.stringify(steps, null, 2) + "\n", "utf8");
+  await saveTrace();
   return {
+    ...baseResult,
     finished: false,
-    finalSpec,
-    replayTaskFile: path.relative(config.repoPath, replayTaskFile).split(path.sep).join("/"),
-    steps,
-    stoppedReason: `Reached the step limit (${config.maxSteps}) without a conclusive final spec.`,
-    ...(supervision === undefined
-      ? {}
-      : { approvalLogFile: path.relative(config.repoPath, supervision.auditFile).split(path.sep).join("/") }),
-    workspaceDir,
+    stoppedReason: "Reached the step limit (" + config.maxSteps + ") without a conclusive final spec.",
   };
 }

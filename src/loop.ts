@@ -1,5 +1,5 @@
 import type { RunConfig } from "./config.js";
-import type { Model } from "./model.js";
+import { describeModelFailure, type Model } from "./model.js";
 import { parseAction } from "./parse.js";
 import { buildMissionPrompt, buildSystemPrompt, type EnvInfo } from "./prompt.js";
 import { runCommand } from "./shell.js";
@@ -79,7 +79,17 @@ export async function runAgent(args: RunAgentArgs): Promise<RunResult> {
   }
 
   for (let index = 0; index < config.maxSteps; index++) {
-    const assistant = await model.generate(system, messages);
+    let assistant: string;
+    try {
+      assistant = await model.generate(system, messages);
+    } catch (error) {
+      return {
+        finished: false,
+        steps,
+        stepCount: steps.length,
+        stoppedReason: describeModelFailure(model, error),
+      };
+    }
     messages.push({ role: "assistant", content: assistant });
     const action = parseAction(assistant);
 
@@ -104,6 +114,7 @@ export async function runAgent(args: RunAgentArgs): Promise<RunResult> {
     const result = await runCommand(action.command, {
       cwd: config.repoPath,
       timeoutMs: config.commandTimeoutMs,
+      ...(config.sandbox === undefined ? {} : { sandbox: config.sandbox, writable: config.allowedWriteDirs }),
     });
     if (gitBacked && !result.blocked) {
       result.revertedPaths = await revertDisallowedChanges(

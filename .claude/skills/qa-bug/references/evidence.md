@@ -10,7 +10,7 @@ the counter-example to recognise in your own draft.
 query result — something the reader can look at and check for themselves:
 
 ```markdown
-![<alt text stating the defect>](<assetUrl>)
+![<alt text stating the defect>](./capture.png)
 
 <console excerpt / payload / query result, when the defect is invisible in a capture>
 ```

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Screen check for qa-explore. Reads TYPESAFE_API_KEY from the environment.
 
-    echo '{"fields":[{"label":..,"value":..}],"messages":[..]}' | jev.py screen
-    jev.py calibrate labelled.jsonl
+    echo '{"fields":[{"label":..,"value":..}],"messages":[..]}' | jev.py --share-synthetic screen
+    jev.py --share-synthetic calibrate labelled.jsonl
 
 Three rules that are real and NOT codeable. Anything a Python assert can decide —
 arithmetic, allowed status sets, date ordering — belongs in an assert, not here.
@@ -17,6 +17,7 @@ the session without it, never stop the session.
 """
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -49,20 +50,47 @@ QUESTIONS = {
 }
 
 
+SENSITIVE_FIELD = re.compile(
+    r"\b(password|secret|token|credential|api[\s_-]*key|session|cookie|email|phone|address)\b", re.I
+)
+PRIVATE_TEXT = re.compile(
+    r"https?://\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\+?\d[\s().-]*){7,}|"
+    r"\b(?:bearer|password|token|secret|api[\s_-]*key)\s*[:= ]\s*\S+",
+    re.I,
+)
+
+
 def check(state):
-    """Extracted fields, never a DOM dump. Measured: a raw blob scores 0.39 broken against
-    0.38 clean — the model stops discriminating. The extraction is the work."""
-    if not isinstance(state, dict) or not (state.get("fields") or state.get("messages")):
-        sys.exit(
-            'pass extracted values: {"fields":[{"label":..,"value":..}],"messages":[..]}. '
-            "A DOM dump measured 0.39 broken vs 0.38 clean — it does not discriminate."
-        )
-    if "dom" in state or "html" in state:
-        sys.exit("drop `dom`/`html`: extract the labelled values instead, that is the point.")
-    return state
+    """Rebuild the provider payload from short, synthetic UI samples."""
+    if not isinstance(state, dict) or set(state) - {"fields", "messages"}:
+        sys.exit("Use only extracted synthetic fields and messages; never pass a DOM dump.")
+    fields = state.get("fields", [])
+    messages = state.get("messages", [])
+    if not isinstance(fields, list) or not isinstance(messages, list) or len(fields) + len(messages) > 30:
+        sys.exit("Provide no more than 30 synthetic fields and messages.")
+
+    def cleaned(text):
+        if not isinstance(text, str) or len(text) > 300:
+            sys.exit("Synthetic screen values must be strings of at most 300 characters.")
+        return PRIVATE_TEXT.sub("[redacted]", text)
+
+    safe_fields = []
+    for field in fields:
+        if not isinstance(field, dict) or set(field) != {"label", "value"}:
+            sys.exit("Each field must contain only a label and value.")
+        label = cleaned(field["label"])
+        value = cleaned(field["value"])
+        if not SENSITIVE_FIELD.search(label):
+            safe_fields.append({"label": label, "value": value})
+    safe_messages = [cleaned(message) for message in messages]
+    if not safe_fields and not safe_messages:
+        sys.exit("No shareable synthetic screen data.")
+    return {"fields": safe_fields, "messages": safe_messages}
 
 
-def ask(state):
+def ask(state, *, share_synthetic=False):
+    if not share_synthetic:
+        sys.exit("Screen check is off. Explicitly opt in with --share-synthetic for synthetic test data.")
     key = os.environ.get("TYPESAFE_API_KEY")
     if not key:
         # Off is a supported mode: the session runs exactly as it did before.
@@ -82,19 +110,23 @@ def ask(state):
         sys.exit(f"check unavailable ({e}) — log it and continue the session without it.")
 
 
-def calibrate(path):
+def calibrate(path, *, share_synthetic=False):
     """Each line: {"state": {…extracted…}, "rule": "<question id>", "expected": true|false}.
     `expected` is what the session concluded afterwards. A noul is a probability of yes, so
     within a band the share of true cases should match the band. Bands must track, or the
     check does not decide anything."""
+    if not share_synthetic:
+        sys.exit("Calibration is off. Explicitly opt in with --share-synthetic for synthetic test data.")
     rows = []
-    for n, line in enumerate(open(path), 1):
+    for n, line in enumerate(open(path, encoding="utf-8"), 1):
         if not line.strip():
             continue
         try:
             row = json.loads(line)
-            rows.append((check(row["state"]), row["rule"], bool(row["expected"])))
-        except (ValueError, KeyError, SystemExit):
+            if row["rule"] not in QUESTIONS or not isinstance(row["expected"], bool):
+                raise ValueError("invalid rule or label")
+            rows.append((check(row["state"]), row["rule"], row["expected"]))
+        except (TypeError, ValueError, KeyError, SystemExit):
             sys.exit(f'{path}:{n} — need {{"state":…, "rule":…, "expected": true|false}}')
 
     # One call answers every rule, and the file repeats a state once per rule.
@@ -104,7 +136,7 @@ def calibrate(path):
     for state, rule, expected in rows:
         key = json.dumps(state, sort_keys=True)
         if key not in answers:
-            answers[key] = ask(state)
+            answers[key] = ask(state, share_synthetic=share_synthetic)
         band = round(answers[key][rule], 1)
         yes, n = bands.get(band, (0, 0))
         bands[band] = (yes + expected, n + 1)
@@ -123,14 +155,14 @@ def calibrate(path):
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ("screen", "calibrate"):
-        sys.exit("usage: jev.py {screen | calibrate <file.jsonl>}")
-    if sys.argv[1] == "calibrate":
-        if len(sys.argv) < 3:
-            sys.exit("calibrate needs a .jsonl file of labelled screens")
-        return calibrate(sys.argv[2])
-    # Shape first: a malformed call is wrong whether or not a key is set.
-    print(json.dumps(ask(check(json.load(sys.stdin))), indent=2))
+    args = sys.argv[1:]
+    if args[:1] != ["--share-synthetic"]:
+        sys.exit("Screen check is off. Explicitly opt in with --share-synthetic for synthetic test data.")
+    if len(args) == 3 and args[1] == "calibrate":
+        return calibrate(args[2], share_synthetic=True)
+    if args[1:] != ["screen"]:
+        sys.exit("usage: jev.py --share-synthetic {screen | calibrate <file.jsonl>}")
+    print(json.dumps(ask(json.load(sys.stdin), share_synthetic=True), indent=2))
 
 
 if __name__ == "__main__":

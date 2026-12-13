@@ -16,6 +16,10 @@ This is the counterpart to `qa-manual` (which executes cases) and `qa-plan` (whi
 designs them). Reach for `qa-explain` when the question is "how does this work", not
 "does this pass".
 
+When the QA asks about a completed task, start with its saved attempt and
+evidence links. Use a live walkthrough when the question requires a fresh view,
+and keep any explanation separate from the task's test verdict.
+
 ## Inputs
 
 - **The feature**, however the tester names it. A ticket, a screen, a menu item, a rule.

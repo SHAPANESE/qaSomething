@@ -109,6 +109,10 @@ export async function triageSpec(specFile: string, reruns: number, runner: TestR
   return { spec, class: cls, evidence, recommendation: RECOMMENDATION[cls] };
 }
 
-export function makeTriageRunner(repoPath: string, timeoutMs: number): TestRunner {
-  return playwrightRunner(repoPath, timeoutMs);
+export function makeTriageRunner(
+  repoPath: string,
+  timeoutMs: number,
+  sandbox?: Parameters<typeof playwrightRunner>[3],
+): TestRunner {
+  return playwrightRunner(repoPath, timeoutMs, undefined, sandbox);
 }

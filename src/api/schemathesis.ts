@@ -186,14 +186,18 @@ export function interpretContractRun(
   junitXml: string | null,
 ): ContractRunResult {
   const report = junitXml ? parseSchemathesisJunit(junitXml) : null;
+  const failures = report ? report.operations.flatMap((o) => o.failures) : [];
   const inconclusive =
+    exitCode === null ||
     looksInconclusive(output, exitCode) ||
     SCHEMATHESIS_INCONCLUSIVE.some((re) => re.test(output)) ||
     report === null ||
-    report.tests === 0;
+    report.operations.length === 0 ||
+    report.errors > 0 ||
+    report.tests <= report.skipped ||
+    (exitCode !== 0 && failures.length === 0);
 
-  const failures = report ? report.operations.flatMap((o) => o.failures) : [];
-  const passed = !inconclusive && report !== null && failures.length === 0 && report.tests > 0;
+  const passed = exitCode === 0 && !inconclusive && failures.length === 0 && report?.failures === 0;
 
   return {
     passed,

@@ -1,4 +1,5 @@
 import type { RunConfig } from "./config.js";
+import { SANDBOX_PLAYWRIGHT_OUTPUT } from "./sandbox.js";
 
 /**
  * Build the system prompt: the agent's operating contract. It defines the
@@ -37,9 +38,8 @@ Rules:
 ## Guardrails (enforced, not optional)
 
 - The application source code is READ-ONLY. You may only write inside: ${allowed}.
-  Any change outside those directories is automatically reverted after your
-  command runs — you will be told when this happens. Do NOT try to "fix" the app
-  to make a test pass. If the app is buggy, that is a FINDING, report it.
+  ${config.sandbox === undefined ? "The workspace guard reverts changes outside those directories." : `Use --output ${SANDBOX_PLAYWRIGHT_OUTPUT} when running Playwright tests.`}
+  Do not fix the app to make a test pass. Report application defects as findings.
 - You run only against a LOCAL / test environment. Never reach production or any
   non-local host. Destructive, privilege-escalating, and network-exfiltrating
   commands are blocked.

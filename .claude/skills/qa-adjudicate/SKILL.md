@@ -1,6 +1,6 @@
 ---
 name: qa-adjudicate
-description: Decide whether a candidate finding is a real defect, whether a user can reach it through the product, and what it costs them — before anything is written up. Produces one verdict per candidate: ticket, PR comment, report note, or drop. Triggers on "is this a real bug", "are these valid", "would the user hit this", "how does this impact the user", "which of these do I file", "adjudicate these findings".
+description: "Decide whether a candidate finding is a real defect, whether a user can reach it through the product, and what it costs them — before anything is written up. Produces one verdict per candidate: ticket, PR comment, report note, or drop. Triggers on \"is this a real bug\", \"are these valid\", \"would the user hit this\", \"how does this impact the user\", \"which of these do I file\", \"adjudicate these findings\"."
 ---
 
 # qa-adjudicate — is it real, can they reach it, what does it cost
@@ -18,6 +18,13 @@ three questions those gates do not:
 
 Answer them in that order. A candidate that fails Q1 is never worth answering Q2 and Q3 for, and
 a candidate whose rung you have not proven has no severity yet — only a story about one.
+
+For a structured QASomething result, start at `verification.findingEvidence`
+or read the task's `result.json` and `report.md`. Check the failed assertion,
+the linked attempt, and the matching action or request. Repeated assertion
+failures establish the technical result. Reachability and user impact still
+need their own evidence. Preserve a blocked or inconclusive result as such.
+A finding the QA denied stays under review until new evidence supports it.
 
 ## Q1 — Is it real? Kill your own explanation first.
 

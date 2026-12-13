@@ -1,6 +1,7 @@
 {
   "startCommand": "node server.mjs",
   "baseUrl": "http://localhost:3200",
+  "preflightSpec": "qa-tasks/preflight.spec.ts",
   "reruns": 2,
   "allowedWriteDirs": ["tests", "reports"]
 }

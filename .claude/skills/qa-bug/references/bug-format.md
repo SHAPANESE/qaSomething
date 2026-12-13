@@ -39,7 +39,7 @@ somewhere — "the way `view-order` already refuses it."
 
 **Evidence**
 
-![<alt text stating the defect>](<assetUrl>)
+![<alt text stating the defect>](./capture.png)
 
 <a console excerpt, payload or query result, if the defect is not visible in a capture>
 

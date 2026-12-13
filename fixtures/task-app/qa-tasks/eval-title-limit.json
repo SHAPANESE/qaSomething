@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "id": "eval-title-limit",
+  "goal": "Exercise the task form with a title of exactly 81 characters and verify that its length limit is enforced.",
+  "target": { "baseUrl": "http://localhost:3200" },
+  "oracle": "Submitting an 81-character title returns HTTP 400, displays the 80-character limit error, and adds no item to the task list.",
+  "oracleChecks": [
+    { "kind": "network_request", "method": "POST", "path": "/api/tasks", "status": 400 },
+    { "kind": "text_visible", "text": "Title must be 80 characters or fewer", "exact": true }
+  ],
+  "attempts": 2,
+  "evidence": { "required": ["ui", "network", "screenshot"] },
+  "safety": { "maxRequests": 20 }
+}

@@ -1,7 +1,9 @@
 import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
-  testDir: "./tests",
+  testDir: ".",
+  testMatch: ["tests/**/*.spec.ts", "qa-tasks/*.spec.ts"],
+  testIgnore: "**/.qa-agent/**",
   timeout: 15_000,
   fullyParallel: true,
   use: { baseURL: "http://localhost:3200" },

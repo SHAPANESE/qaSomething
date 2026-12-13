@@ -127,8 +127,9 @@ export async function createSupervisionController(args: {
   taskId: string;
   policy: SupervisionPolicy;
   handler?: ApprovalHandler;
+  directory?: string;
 }): Promise<SupervisionController> {
-  const directory = path.join(args.repoPath, ".qa-agent", "task-work", args.taskId);
+  const directory = args.directory ?? path.join(args.repoPath, ".qa-agent", "task-work", args.taskId);
   const auditFile = path.join(directory, "supervision.json");
   await mkdir(directory, { recursive: true });
   const now = new Date().toISOString();

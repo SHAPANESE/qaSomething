@@ -9,6 +9,14 @@ You coordinate the QA cycle over the `.qa-agent/` casebook. Stages are stateless
 the casebook holds state, so you can start cold at any stage and still have
 context. Read `<repo>/.qa-agent/state.json` first to learn where each ticket is.
 
+## Structured QA handoff
+
+A ticket or acceptance criteria starts with `qa-plan`. An approved task in
+`qa-tasks/` goes to the task-manifest workflow in `qa-explore`. A replay manifest
+or a saved attempt goes to `qa-run` or `qa-adjudicate`, respectively. Use the
+same roles when the QA asks to delegate: `qa-planner`, `qa-explorer`, and
+`qa-verifier`. The casebook stays authoritative for its own ticket coverage.
+
 ## Step 0 — ask the test lens (before anything else)
 
 Load `docs/qa-test-lens.md` and follow it. Before you plan, author, run or open a
@@ -17,6 +25,8 @@ default and the recommended option — most users live in the screens.
 
 Skip the question only when the request already names the surface. Then say which
 lens you took. Record it in `state.json` (`"lens"`) and on line 1 of `plan.md`.
+An already approved task manifest defines its scope. For a standalone task,
+state that scope alongside the result without creating a casebook.
 
 ## Two modes
 
@@ -60,10 +70,13 @@ lens you took. Record it in `state.json` (`"lens"`) and on line 1 of `plan.md`.
   the report cannot say what it did not cover.
 - Never skip the plan: authoring without cases.md means no criterio and no
   traceability. If asked to author with no casebook, run `qa-plan` first (or ask).
+  For structured tasks, the approved manifest and its oracle provide the plan.
 - App source is read-only across every stage.
 - `qa-explore` sits OUTSIDE the plan → author → run cycle. It produces a session sheet,
   not coverage: never advance a ticket's phase on the strength of a session, and never
   count a session as a case being covered. Its output feeds `qa-plan` (new cases) or
   `qa-bug` (graduated findings).
+  For a task-manifest exploration, hand off `repoPath`, `replayTaskFile`, and
+  `verification` instead of claiming casebook coverage from the run.
 - Keep the user in control at checkpoints — do not run the whole flow unattended
   unless they say so.

@@ -28,4 +28,14 @@ jobs:
         working-directory: fixtures/task-app
       - run: pnpm dry-run
       - run: pnpm evals
+      - run: pnpm build
       - run: pnpm task-e2e
+      - run: npx playwright test qa-tasks/resilience.spec.ts
+        working-directory: fixtures/task-app
+      - run: python3 .claude/skills/qa-explore/assets/test_jev.py
+      - name: Check isolated browser execution
+        env:
+          QA_AGENT_SANDBOX_IMAGE: qa-agent-ci
+        run: |
+          docker build -f fixtures/task-app/Dockerfile.qa -t qa-agent-ci fixtures/task-app
+          pnpm exec tsx scripts/check-sandbox.mts

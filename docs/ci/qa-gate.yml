@@ -49,9 +49,9 @@ jobs:
         run: npx qa-agent triage --repo . --all || true
 
   # LAYER 2 — agentic maintenance, OFF the critical path (nightly / manual only).
-  # Generates and maintains tests from tickets, then opens a PR for humans to review.
+  # Generates tests from a ticket and saves them for human review.
   generate:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && vars.QA_TICKET_FILE != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -59,17 +59,22 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: docker build -f Dockerfile.qa -t qa-agent-ci .
       - name: Generate/maintain tests from a ticket
+        id: generate
+        shell: bash
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
-          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
-          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
-        run: npx qa-agent run "Regression-test the recently changed areas" --repo . --jira "${{ vars.QA_TICKET }}" || true
-      - name: Open a PR with the new/updated tests
-        uses: peter-evans/create-pull-request@v6
+          QA_AGENT_SANDBOX_IMAGE: qa-agent-ci
+          QA_TICKET_FILE: ${{ vars.QA_TICKET_FILE }}
+        run: |
+          log="$RUNNER_TEMP/qa-run.log"
+          npx qa-agent run "Regression-test the recently changed areas" --repo . --ticket "$QA_TICKET_FILE" 2>"$log" || { cat "$log"; exit 1; }
+          workspace=$(sed -n 's/^Isolated workspace: //p' "$log")
+          test -d "$workspace/tests"
+          printf 'tests=%s/tests\n' "$workspace" >> "$GITHUB_OUTPUT"
+      - name: Save tests for review
+        uses: actions/upload-artifact@v4
         with:
-          branch: qa-agent/updates
-          title: "qa-agent: test updates"
-          commit-message: "qa-agent: generated/maintained tests"
+          name: qa-candidate-tests
+          path: ${{ steps.generate.outputs.tests }}

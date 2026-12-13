@@ -152,6 +152,7 @@ describe("compileSequence", () => {
     );
     expect(source).toContain('toHaveScreenshot("dashboard.png", { maxDiffPixels: 12 })');
     expect(source).toContain("qaEvidence.requestCount++");
-    expect(source).toContain("toBeLessThanOrEqual(30)");
+    expect(source).toContain("const budget: number | undefined = 30");
+    expect(source).toContain('await route.abort("blockedbyclient")');
   });
 });
