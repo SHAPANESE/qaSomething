@@ -1,6 +1,7 @@
 import { execa } from "execa";
 import { existsSync } from "node:fs";
 import type { CommandResult } from "./types.js";
+import { runSandboxed, type Sandbox } from "./sandbox.js";
 
 export interface BlocklistRule {
   pattern: RegExp;
@@ -100,6 +101,8 @@ export function agentEnv(env: NodeJS.ProcessEnv = process.env): Record<string, s
 export interface RunCommandOptions {
   cwd: string;
   timeoutMs: number;
+  sandbox?: Sandbox;
+  writable?: string[];
   env?: Record<string, string>;
   blocklist?: BlocklistRule[];
 }
@@ -133,15 +136,18 @@ export async function runCommand(command: string, options: RunCommandOptions): P
   }
 
   const started = process.hrtime.bigint();
-  const result = await execa(resolveBashBinary(), ["-c", command], {
-    cwd: options.cwd,
-    timeout: options.timeoutMs,
-    reject: false,
-    all: false,
-    stripFinalNewline: false,
-    env: { ...agentEnv(), ...options.env },
-    extendEnv: false,
-  });
+  const result =
+    options.sandbox === undefined
+      ? await execa(resolveBashBinary(), ["-c", command], {
+          cwd: options.cwd,
+          timeout: options.timeoutMs,
+          reject: false,
+          all: false,
+          stripFinalNewline: false,
+          env: { ...agentEnv(), ...options.env },
+          extendEnv: false,
+        })
+      : await runSandboxed(options.sandbox, "bash", ["-c", command], options.timeoutMs, options.writable);
   const durationMs = Number(process.hrtime.bigint() - started) / 1e6;
 
   return {

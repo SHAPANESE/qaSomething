@@ -15,6 +15,19 @@ function outcome(passed: boolean, inconclusive = false): TestRunResult {
     failedCount: passed || inconclusive ? 0 : 1,
     output: passed ? "1 passed" : inconclusive ? "runner unavailable" : "1 failed",
     ...(inconclusive ? { inconclusive: true } : {}),
+    ...(!passed && !inconclusive
+      ? {
+          evidence: {
+            channels: [],
+            oracleReached: true,
+            oracleStatus: "failed",
+            failedCheck: "assertion",
+            responses: [],
+            console: [],
+            pageErrors: [],
+          },
+        }
+      : {}),
   };
 }
 
@@ -25,6 +38,19 @@ describe("classifyTaskRuns", () => {
 
   it("fails when every clean attempt fails", () => {
     expect(classifyTaskRuns([outcome(false), outcome(false)]).status).toBe("failed");
+  });
+
+  it("does not confirm action, cleanup, or different assertion failures", () => {
+    const failed = outcome(false);
+    const evidence = failed.evidence!;
+    for (const issue of [
+      { oracleReached: false, oracleStatus: "not_reached" as const },
+      { oracleStatus: "passed" as const, cleanupErrors: ["cleanup failed"] },
+      { failedCheck: "text_visible:1" },
+    ]) {
+      const other = { ...failed, evidence: { ...evidence, ...issue } };
+      expect(classifyTaskRuns([failed, other]).status).toBe("inconclusive");
+    }
   });
 
   it("is inconclusive for mixed or environment results", () => {
@@ -54,6 +80,34 @@ describe("classifyTaskRuns", () => {
 });
 
 describe("runTask", () => {
+  it("classifies preflight failure as an environment issue and never runs the task", async () => {
+    const repoPath = await mkdtemp(path.join(os.tmpdir(), "qa-task-preflight-"));
+    const executed: string[] = [];
+    const result = await runTask({
+      repoPath,
+      task: {
+        version: 1,
+        id: "create",
+        goal: "Create",
+        oracle: "One item",
+        spec: "tests/create.spec.ts",
+        attempts: 2,
+      },
+      preflightSpec: "qa-tasks/preflight.spec.ts",
+      runner: async (spec) => {
+        executed.push(spec);
+        return outcome(false);
+      },
+    });
+    expect(executed).toEqual([path.join(repoPath, "qa-tasks", "preflight.spec.ts")]);
+    expect(result).toMatchObject({
+      status: "inconclusive",
+      classification: "environment_issue",
+      attempts: [],
+    });
+    expect(result.preflight?.passed).toBe(false);
+  });
+
   it("writes an isolated, replayable run workspace", async () => {
     const repoPath = await mkdtemp(path.join(os.tmpdir(), "qa-task-"));
     await mkdir(path.join(repoPath, "tests"));
@@ -95,6 +149,7 @@ describe("runTask", () => {
         goal: "Create a task",
         oracle: "One task is created.",
         spec: "tests/create-task.spec.ts",
+        attempts: 2,
       },
       runner: async () => outcome(true),
     });
@@ -115,6 +170,7 @@ describe("runTask", () => {
         goal: "Create a task",
         spec: "tests/create-task.spec.ts",
         mutationSpec: "tests/create-task.mutation.spec.ts",
+        attempts: 2,
       },
       runner: async (spec) => outcome(!spec.endsWith(".mutation.spec.ts")),
     });
@@ -219,10 +275,10 @@ describe("runTask", () => {
 
     expect(result.status).toBe("inconclusive");
     expect(result.mutation?.status).toBe("not_meaningful");
-    expect(result.mutation?.reason).toContain("before reaching the oracle");
+    expect(result.mutation?.reason).toContain("same oracle assertion");
   });
 
-  it("reverts app-source writes made while a generated spec executes", async () => {
+  it("preserves source changes made while a spec executes and disqualifies the run", async () => {
     const repoPath = await mkdtemp(path.join(os.tmpdir(), "qa-task-guard-"));
     await mkdir(path.join(repoPath, "tests"));
     await writeFile(path.join(repoPath, "server.mjs"), "export const safe = true;\n");
@@ -250,8 +306,8 @@ describe("runTask", () => {
       },
     });
 
-    expect(result.status).toBe("passed");
-    expect(result.attempts[0]?.revertedPaths).toContain("server.mjs");
-    expect(await readFile(path.join(repoPath, "server.mjs"), "utf8")).toContain("safe = true");
+    expect(result.attempts[0]?.unexpectedPaths).toContain("server.mjs");
+    expect(result.status).toBe("inconclusive");
+    expect(await readFile(path.join(repoPath, "server.mjs"), "utf8")).toContain("injected = true");
   });
 });

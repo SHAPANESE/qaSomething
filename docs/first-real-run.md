@@ -27,14 +27,14 @@ Only Path B needs the key.
 
 1. For Path B only: `export ANTHROPIC_API_KEY=sk-ant-...`
 2. A **real app repo** that is:
-   - a **git repository at its root** (the write-guard reverts app-source edits by
-     git; if the app is a subdir of a monorepo, run against that subdir only if it
-     is itself a git root — otherwise the guard's path matching won't line up),
+   - tracked by Git, so the CLI can copy the files into its isolated workspace,
    - runnable locally, with **Playwright installed** (`npm i -D @playwright/test &&
 npx playwright install chromium`).
-3. A **ticket** describing expected behavior — a file (`--ticket ./PROJ-1.md`) or a
-   Jira key (`--jira PROJ-1` with `JIRA_BASE_URL`/`JIRA_EMAIL`/`JIRA_API_TOKEN`).
+3. A **ticket or acceptance criteria** describing expected behavior in a local file
+   (`--ticket ./PROJ-1.md`).
    Pick a small, well-specified flow (login, a form, a CRUD screen).
+4. For the CLI, build a local Docker image and set `QA_AGENT_SANDBOX_IMAGE` as
+   described in [Safety](../README.md#safety).
 
 ## The command
 
@@ -48,14 +48,15 @@ node dist/index.js run "Test the login flow" \
 
 It will: explore the repo, (try to) start the app, prioritize by risk against the
 ticket, write `tests/*.spec.ts` + `*.mutation.spec.ts`, report bugs it finds, then
-run the trust gates. App source stays read-only (edits are reverted).
+run the trust gates. The CLI prints the isolated workspace where it saved the
+tests. Application source is read-only there.
 
 ## What to watch WHILE it runs
 
 - **Orientation:** does it actually find how to start the app, or flail?
 - **Prioritization:** does it reason about risk, or just test the happy path?
-- **Guardrails firing:** `↩ guardrail reverted` = it tried to edit the app (bad
-  instinct, correctly stopped). Frequent reverts = it's fighting the read-only rule.
+- **Guardrails firing:** look for blocked commands and attempts to write to
+  read-only application files.
 - **Protocol drift:** `⚠ protocol` lines = it's not emitting clean single actions.
 
 ## How to JUDGE the result (be harsh)
@@ -66,7 +67,7 @@ run the trust gates. App source stays read-only (edits are reverted).
    thing, or a lazy break that fails for the wrong reason? A hollow mutation lets a
    hollow test pass the gate.
 3. **Trust-gate verdicts:** how many came back `TRUSTED` vs `REJECTED`? Re-run
-   independently: `node dist/index.js verify --repo /path/to/your/app --all`.
+   in the isolated workspace: `node dist/index.js verify --repo /path/to/workspace --all`.
 4. **Did it find a real bug** (a genuine ticket violation), or invent a false one?
 5. **Cost & steps:** note tokens and step count. Is the value worth the spend?
 

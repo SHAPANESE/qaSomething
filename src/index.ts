@@ -1,14 +1,15 @@
 #!/usr/bin/env node
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { resolveConfig, type RunConfig } from "./config.js";
+import { createSandbox, existingSandbox } from "./sandbox.js";
 import { runAgent } from "./loop.js";
 import { claudeCliModel, claudeCliTextModel, createAnthropicModel } from "./model.js";
 import { fileTicketProvider, formatOracle, jiraProviderFromEnv } from "./oracle.js";
-import { loadProjectConfig, type ProjectConfig } from "./projectConfig.js";
+import { CONFIG_FILENAME, loadProjectConfig, type ProjectConfig } from "./projectConfig.js";
 import type { EnvInfo } from "./prompt.js";
 import type { Step } from "./types.js";
 import { makeTriageRunner, triageSpec } from "./triage.js";
@@ -37,6 +38,7 @@ import { loadTask, type QATask } from "./task/schema.js";
 import { runTask } from "./task/runner.js";
 import { runTaskAgent } from "./task/agent.js";
 import { initializeProject } from "./init.js";
+import { agentFormats, agentRoles, createProjectAgents, type AgentFormat, type AgentRole } from "./agents.js";
 import { compileSequence, loadTaskSequence } from "./task/sequence.js";
 import { evaluateSafety } from "./task/safety.js";
 import { rankByRisk } from "./task/risk.js";
@@ -63,6 +65,7 @@ function inAllowed(relPath: string, dirs: string[]): boolean {
 async function buildConfig(
   repoPath: string,
   cli: Partial<RunConfig>,
+  isolation?: { resume?: boolean; authState?: string },
 ): Promise<{ config: RunConfig; project: ProjectConfig | null }> {
   const project = await loadProjectConfig(repoPath);
   const merged: Partial<RunConfig> = {};
@@ -71,7 +74,29 @@ async function buildConfig(
   if (project?.commandTimeoutMs) merged.commandTimeoutMs = project.commandTimeoutMs;
   if (project?.maxSteps) merged.maxSteps = project.maxSteps;
   if (project?.model) merged.modelId = project.model;
+  if (project?.preflightSpec !== undefined) merged.preflightSpec = project.preflightSpec;
   Object.assign(merged, cli);
+  const existing = await existingSandbox(repoPath);
+  if (existing !== undefined)
+    return { config: resolveConfig(repoPath, { ...merged, sandbox: existing }), project };
+  if (isolation !== undefined) {
+    if (isolation.resume === true)
+      throw new Error("Resume with --repo pointing at the isolated workspace printed by task explore.");
+    const sandbox = await createSandbox(
+      repoPath,
+      isolation.authState,
+      merged.preflightSpec === undefined ? [] : [merged.preflightSpec],
+    );
+    if (project !== null) {
+      await writeFile(
+        path.join(sandbox.repoPath, CONFIG_FILENAME),
+        JSON.stringify(project, null, 2) + "\n",
+        "utf8",
+      );
+    }
+    console.error(`Isolated workspace: ${sandbox.repoPath}`);
+    return { config: resolveConfig(sandbox.repoPath, { ...merged, sandbox }), project };
+  }
   return { config: resolveConfig(repoPath, merged), project };
 }
 
@@ -133,7 +158,7 @@ async function runGates(config: RunConfig, specFiles: string[], json = false): P
     else console.log("No test files to verify.");
     return true;
   }
-  const runner = playwrightRunner(config.repoPath, config.commandTimeoutMs);
+  const runner = playwrightRunner(config.repoPath, config.commandTimeoutMs, undefined, config.sandbox);
   let verdicts: TestVerdict[];
   try {
     if (!json)
@@ -185,7 +210,7 @@ async function runAgentAction(mission: string, opts: RunOpts): Promise<void> {
   if (opts.model !== undefined) overrides.modelId = opts.model;
   if (opts.maxSteps !== undefined) overrides.maxSteps = opts.maxSteps;
   if (opts.timeout !== undefined) overrides.commandTimeoutMs = opts.timeout;
-  const { config, project } = await buildConfig(path.resolve(opts.repo), overrides);
+  const { config, project } = await buildConfig(path.resolve(opts.repo), overrides, {});
   const model = opts.subscription === true ? claudeCliModel() : createAnthropicModel(config.modelId);
   const env = envFrom(project);
 
@@ -199,15 +224,13 @@ async function runAgentAction(mission: string, opts: RunOpts): Promise<void> {
     }
     const ticket = await provider.load(opts.jira);
     oracle = formatOracle(ticket);
-    console.log(`oracle: Jira ${ticket.id} — ${ticket.title}`);
+    console.log(`oracle: ticket ${ticket.id} — ${ticket.title}`);
   } else if (opts.ticket !== undefined) {
     const ticket = await fileTicketProvider.load(opts.ticket);
     oracle = formatOracle(ticket);
     console.log(`oracle: ticket ${ticket.id} — ${ticket.title}`);
   } else {
-    console.warn(
-      "⚠ No --ticket/--jira: the agent has no source of truth and may encode current behavior (bugs included) as expected.",
-    );
+    console.warn("⚠ No ticket provided. Pass --ticket <file> to define expected behavior for this run.");
   }
 
   console.log(`qa-agent · model=${config.modelId} · repo=${config.repoPath}\nmission: ${mission}`);
@@ -277,7 +300,7 @@ async function triageAction(opts: TriageOpts): Promise<void> {
     console.log("No specs to triage.");
     return;
   }
-  const runner = makeTriageRunner(config.repoPath, config.commandTimeoutMs);
+  const runner = makeTriageRunner(config.repoPath, config.commandTimeoutMs, config.sandbox);
   for (const spec of specs) {
     const t = await triageSpec(spec, config.reruns, runner);
     console.log(`\n${t.class.toUpperCase()}  ${t.spec}`);
@@ -433,8 +456,9 @@ async function taskRunAction(opts: TaskRunOpts): Promise<void> {
   const result = await runTask({
     repoPath,
     task,
-    runner: playwrightRunner(repoPath, config.commandTimeoutMs, opts.project),
+    runner: playwrightRunner(repoPath, config.commandTimeoutMs, opts.project, config.sandbox),
     allowedWriteDirs: config.allowedWriteDirs,
+    ...(config.preflightSpec === undefined ? {} : { preflightSpec: config.preflightSpec }),
     ...(opts.project === undefined ? {} : { executionProfile: opts.project }),
   });
 
@@ -476,9 +500,10 @@ async function taskMatrixAction(opts: TaskMatrixOpts): Promise<void> {
       await runTask({
         repoPath,
         task,
-        runner: playwrightRunner(repoPath, config.commandTimeoutMs, project),
+        runner: playwrightRunner(repoPath, config.commandTimeoutMs, project, config.sandbox),
         allowedWriteDirs: config.allowedWriteDirs,
         executionProfile: project,
+        ...(config.preflightSpec === undefined ? {} : { preflightSpec: config.preflightSpec }),
       }),
     );
   }
@@ -554,7 +579,7 @@ async function taskCatalogAction(opts: TaskCatalogOpts): Promise<void> {
   }
 }
 
-async function taskExploreAction(opts: TaskExploreOpts): Promise<void> {
+async function taskExploreAction(opts: TaskExploreOpts, resume: boolean): Promise<void> {
   if (opts.subscription !== true && !process.env["ANTHROPIC_API_KEY"]) {
     console.error("Error: ANTHROPIC_API_KEY is not set. Export it, or use --subscription.");
     process.exitCode = 1;
@@ -596,7 +621,10 @@ async function taskExploreAction(opts: TaskExploreOpts): Promise<void> {
   if (opts.timeout !== undefined) overrides.commandTimeoutMs = opts.timeout;
   if (opts.maxSteps !== undefined) overrides.maxSteps = opts.maxSteps;
   if (opts.model !== undefined) overrides.modelId = opts.model;
-  const { config } = await buildConfig(repoPath, overrides);
+  const { config } = await buildConfig(repoPath, overrides, {
+    resume,
+    ...(task.target?.storageState === undefined ? {} : { authState: task.target.storageState }),
+  });
   const model = opts.subscription === true ? claudeCliModel() : createAnthropicModel(config.modelId);
   const approvalHandler =
     task.supervision?.mode !== undefined && task.supervision.mode !== "autonomous" && opts.json !== true
@@ -606,7 +634,8 @@ async function taskExploreAction(opts: TaskExploreOpts): Promise<void> {
     model,
     task,
     config,
-    runner: playwrightRunner(repoPath, config.commandTimeoutMs),
+    resume,
+    runner: playwrightRunner(config.repoPath, config.commandTimeoutMs, undefined, config.sandbox),
     ...(opts.json === true ? {} : { onStep: renderStep }),
     ...(approvalHandler === undefined ? {} : { approvalHandler }),
   });
@@ -630,11 +659,16 @@ async function taskExploreAction(opts: TaskExploreOpts): Promise<void> {
       );
     }
     if (result.approvalLogFile) console.log(`   approval log: ${result.approvalLogFile}`);
+    if (result.verification.findingEvidence !== undefined)
+      console.log(`   evidence: ${result.verification.findingEvidence.report}`);
     console.log(`   artifacts: ${result.verification.artifactsDir}`);
   } else {
     console.log(
       `\n${result.paused === true ? "PAUSED" : "INCONCLUSIVE"} ${task.id}: ${result.stoppedReason ?? "No final verdict."}`,
     );
+    if (result.paused === true) console.log(`   resume task: ${result.workspaceDir}/task.json`);
+    if (result.preflight?.passed === false)
+      console.log(`   preflight log: ${result.workspaceDir}/${result.preflight.outputFile}`);
     if (result.approvalLogFile) console.log(`   approval log: ${result.approvalLogFile}`);
   }
 
@@ -707,7 +741,7 @@ async function featureTestAction(opts: FeatureTestOpts): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  const repoPath = path.resolve(opts.repo);
+  let repoPath = path.resolve(opts.repo);
   const featureFile = path.isAbsolute(opts.file) ? opts.file : path.join(repoPath, opts.file);
   const loadedFeature = await loadFeature(featureFile);
   const supervisionModes: SupervisionMode[] = ["autonomous", "approve_risky", "approve_all"];
@@ -736,7 +770,7 @@ async function featureTestAction(opts: FeatureTestOpts): Promise<void> {
   if (opts.timeout !== undefined) overrides.commandTimeoutMs = opts.timeout;
   if (opts.maxSteps !== undefined) overrides.maxSteps = opts.maxSteps;
   if (opts.model !== undefined) overrides.modelId = opts.model;
-  const { config } = await buildConfig(repoPath, overrides);
+  let { config } = await buildConfig(repoPath, overrides);
   const plannerModel =
     opts.subscription === true ? claudeCliTextModel() : createAnthropicModel(config.modelId);
   const executionModel = opts.subscription === true ? claudeCliModel() : createAnthropicModel(config.modelId);
@@ -801,6 +835,12 @@ async function featureTestAction(opts: FeatureTestOpts): Promise<void> {
     if (opts.json === true) console.log(JSON.stringify(plan, null, 2));
     else console.log(`\nPlan approved and saved to ${path.relative(repoPath, workDir)}/plan.json`);
     return;
+  }
+  if (plan.scenarios.some((scenario) => scenario.execution === "browser")) {
+    ({ config } = await buildConfig(repoPath, overrides, {
+      ...(feature.target?.storageState === undefined ? {} : { authState: feature.target.storageState }),
+    }));
+    repoPath = config.repoPath;
   }
 
   const apiConfig = feature.api;
@@ -893,7 +933,7 @@ async function featureTestAction(opts: FeatureTestOpts): Promise<void> {
         model: executionModel,
         task,
         config,
-        runner: playwrightRunner(repoPath, config.commandTimeoutMs),
+        runner: playwrightRunner(repoPath, config.commandTimeoutMs, undefined, config.sandbox),
         ...(opts.json === true ? {} : { onStep: renderStep }),
         ...(approvalHandler === undefined ? {} : { approvalHandler }),
       });
@@ -907,9 +947,10 @@ async function featureTestAction(opts: FeatureTestOpts): Promise<void> {
           await runTask({
             repoPath,
             task: replayTask,
-            runner: playwrightRunner(repoPath, config.commandTimeoutMs, project),
+            runner: playwrightRunner(repoPath, config.commandTimeoutMs, project, config.sandbox),
             allowedWriteDirs: config.allowedWriteDirs,
             executionProfile: project,
+            ...(config.preflightSpec === undefined ? {} : { preflightSpec: config.preflightSpec }),
           }),
         );
       }
@@ -962,14 +1003,19 @@ async function apiAction(opts: ApiOpts): Promise<void> {
 
   const runner = schemathesisRunner(config.repoPath, config.commandTimeoutMs);
   const result = await runContract(options, runner).catch((err: unknown) => {
-    console.error(`⚠ Contract run could not execute (is uvx/schemathesis available?): ${String(err)}`);
-    return null;
+    return {
+      passed: false,
+      inconclusive: true as const,
+      exitCode: null,
+      report: null,
+      failures: [],
+      output: String(err),
+    };
   });
-  if (result === null) return;
+  process.exitCode = result.inconclusive === true ? 2 : result.passed ? 0 : 1;
 
   if (opts.json === true) {
     console.log(JSON.stringify(contractResultToJson(result), null, 2));
-    if (!result.passed && result.inconclusive !== true) process.exitCode = 1;
     return;
   }
 
@@ -1001,11 +1047,30 @@ async function apiAction(opts: ApiOpts): Promise<void> {
       `   → these violations map to case ${opts.case}; a violation is a behavior-regression → file with qa-bug.`,
     );
   }
-  if (!result.passed) process.exitCode = 1;
 }
 
 const program = new Command();
 program.name("qa-agent").description("Task-driven exploratory QA with reproducible Playwright evidence.");
+
+program
+  .command("agents")
+  .description("Create project-specific QA subagents")
+  .command("create")
+  .description("Write QA agent definitions for Claude Code and Codex")
+  .requiredOption("-r, --repo <path>", "Path to the project")
+  .addOption(
+    new Option("--format <format>", "Agent definition format").choices([...agentFormats]).default("both"),
+  )
+  .addOption(new Option("--role <role>", "Create one role (default: all roles)").choices([...agentRoles]))
+  .option("--name <name>", "Custom agent name when creating one role")
+  .option("--brief <file>", "Markdown brief inside the project")
+  .action(
+    async (opts: { repo: string; format: AgentFormat; role?: AgentRole; name?: string; brief?: string }) => {
+      const files = await createProjectAgents({ ...opts, repoPath: opts.repo });
+      for (const { file, status } of files)
+        console.log(`${status === "created" ? "Created" : "Already exists"}: ${file}`);
+    },
+  );
 
 program
   .command("init")
@@ -1031,8 +1096,8 @@ program
   .command("run <mission>", { isDefault: true })
   .description("Run the QA agent to generate tests, then verify them")
   .requiredOption("-r, --repo <path>", "Path to the repo under test")
-  .option("-t, --ticket <ref>", "Ticket file that defines expected behavior (the oracle)")
-  .option("-j, --jira <key>", "Jira issue key as the oracle (needs JIRA_BASE_URL/JIRA_EMAIL/JIRA_API_TOKEN)")
+  .option("-t, --ticket <file>", "Ticket or acceptance criteria file that defines expected behavior")
+  .addOption(new Option("-j, --jira <key>").hideHelp())
   .option("-c, --criteria <path>", "Path to the senior-QA criteria manual", DEFAULT_CRITERIA)
   .option("-m, --model <id>", "Anthropic model id")
   .option("--max-steps <n>", "Max loop iterations", (v) => Number.parseInt(v, 10))
@@ -1149,7 +1214,7 @@ function addTaskExploreOptions(command: Command): Command {
     .option("--approval-mode <mode>", "Supervision policy: autonomous | approve_risky | approve_all")
     .option("--reviewer <name>", "Reviewer identity written to the approval log")
     .option("--json", "Emit the structured agent result")
-    .action(taskExploreAction);
+    .action((opts: TaskExploreOpts) => taskExploreAction(opts, command.name() === "resume"));
 }
 
 addTaskExploreOptions(

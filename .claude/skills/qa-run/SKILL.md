@@ -8,6 +8,16 @@ description: Use to run the authored Playwright tests, map each result back to i
 Runs the specs in the repo under test and records the outcome per case in the
 casebook. It does NOT diagnose failures (that's qa-triage) or write tests (qa-author).
 
+## Replay a structured task
+
+When the QA supplies an exploration result, use its `repoPath` and
+`replayTaskFile` with `qa-agent task run --repo <repoPath> --file <replayTaskFile> --json`.
+For older results, take the isolated repository path from the original CLI output.
+Use the original isolated workspace so the replay has the same fixtures and
+configuration. Report the resulting classification, attempt logs, and mutation
+proof. A blocked or inconclusive run stays open. Add its casebook result only
+if the QA has linked the task to a specific case and criterion.
+
 ## Steps
 
 1. Read `<repo>/.qa-agent/cases.md`. Determine the specs to run (the `spec:` of each
@@ -21,6 +31,8 @@ casebook. It does NOT diagnose failures (that's qa-triage) or write tests (qa-au
      run Playwright directly (`npx playwright test`).
    - **Contract cases:** run Schemathesis via the engine:
      `node <qa-agent>/dist/index.js api --repo <repo> --spec <contract.yaml> --json`.
+     Confirm the approved test target and operation scope before starting:
+     contracts can issue writes, and the browser action policy does not limit API runs.
      Map each JSON `operation` to its case: `outcome: pass|fail|inconclusive` maps
      straight into the run record. A violation is a real `fail` (behavior-regression),
      never flaky.

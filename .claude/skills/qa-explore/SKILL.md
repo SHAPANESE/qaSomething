@@ -13,6 +13,17 @@ executes cases somebody already wrote.
 Because the mode is different, the guardrails are different. `qa-manual` bans the side
 trip. Here the side trip is the point — so it is **budgeted and measured**, not banned.
 
+## Run an approved task manifest
+
+When the QA provides a task manifest and asks to run it, use
+`qa-agent task explore --repo <repo> --file <manifest> --supervised --json`
+with the project's configured model. Add `--subscription` when the QA uses
+Claude Code as the provider. Report a missing sandbox or a failed
+preflight as a blocker. When the runner pauses, hand its approval details and
+workspace to the QA for `task resume`. For a completed run, give the verifier
+`repoPath`, `replayTaskFile`, and `verification`, including any evidence links.
+The live browser charter below is for a QA request to explore the app directly.
+
 ## Non-negotiable rules
 
 1. **App source is READ-ONLY.** Write only to `.qa-agent/sessions/` and
@@ -30,11 +41,10 @@ trip. Here the side trip is the point — so it is **budgeted and measured**, no
 5. **A session is not a regression suite.** Different runs find different things — that
    is desired here. Never gate CI on a session, and never present session output as
    coverage.
-6. **Client data does not leave the run by accident.** The screen check POSTs the values
-   you extracted to a third party, and staging screens can carry real customer data. Clear the
-   environment before the first call of a session; never run it against prod. With no
-   `TYPESAFE_API_KEY` set the check is simply off and the session runs exactly as it did
-   before — a supported mode, not a degraded one.
+6. **Client data stays in the run.** The screen check and calibration send extracted
+   values to Typesafe. Skip them unless the human explicitly opts in for this session
+   and confirms the data is synthetic. An inherited `TYPESAFE_API_KEY` is not consent.
+   Never send real customer data or run the check against production.
 
 ## Steps
 
@@ -204,7 +214,7 @@ wider the ignorance.
 ## The screen check
 
 ```sh
-echo '{"fields":[{"label":..,"value":..}],"messages":[..]}' | <skill>/assets/jev.py screen
+echo '{"fields":[{"label":..,"value":..}],"messages":[..]}' | <skill>/assets/jev.py --share-synthetic screen
 ```
 
 Three rules, one call, a 0–1 answer each: **`internals_visible`** (a column name, SQL, a
@@ -243,7 +253,8 @@ resolves", capture the screen twice and judge the gap yourself; the check cannot
 **It is advisory until it calibrates.** Append each checked screen to
 `<repo>/.qa-agent/sessions/calibration.jsonl` and fill `expected` from what the session
 concluded — the labels arrive as ordinary work. At ~30 lines run
-`<skill>/assets/jev.py calibrate <file>`: a noul is a probability, so within a band the
+`<skill>/assets/jev.py --share-synthetic calibrate <file>` with renewed authorization
+and synthetic records only: a noul is a probability, so within a band the
 share of true cases must match the band. Until they track within 0.15, the check is
 logged and decides nothing.
 

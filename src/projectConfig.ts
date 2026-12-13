@@ -19,6 +19,7 @@ export const ProjectConfigSchema = z
     startCommand: z.string().min(1).optional(),
     /** Base URL the app serves on. */
     baseUrl: z.string().min(1).optional(),
+    preflightSpec: z.string().endsWith(".spec.ts").optional(),
   })
   .strict();
 

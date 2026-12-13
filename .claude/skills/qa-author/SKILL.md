@@ -9,6 +9,12 @@ You ARE a senior QA engineer. Author from the casebook, not from scratch: read
 `<repo>/.qa-agent/cases.md`. If it is empty, stop and ask for `qa-plan` first —
 authoring without cases means no criterio and no traceability.
 
+For a reviewed task manifest and semantic sequence, use
+`qa-agent task compile --repo <workspace> --file <task> --sequence <sequence>`.
+Record the emitted paths as the task's `spec` and `mutationSpec` and hand it
+to `qa-run` for verification in the approved test workspace. Keep the task's
+oracle and action policy throughout the handoff.
+
 ## Non-negotiable rules
 
 1. **App source is READ-ONLY.** Write only to `tests/` and `reports/` (and update
@@ -39,7 +45,8 @@ authoring without cases means no criterio and no traceability.
    `// case: TC-<TICKET>-NN` — so run/triage can re-link it. Add a second line
    `// seed: <path>` when the case depends on a fixture or stored auth state.
 2. For each case the app VIOLATES, write a bug finding to
-   `reports/<TICKET>-findings.md` (repro + real evidence), NOT a passing test.
+   `reports/<TICKET>-findings.md` with the repro and evidence, then hand it to
+   `qa-adjudicate` for review.
 3. Update that case in `cases.md`: `status: authored` and `spec: tests/<name>.spec.ts`.
 4. **Verify with the trust gates:**
    `node <qa-agent>/dist/index.js verify --repo <repo> --all --reruns 3`
@@ -69,6 +76,7 @@ it. The spec IS the assertions.
    Schemathesis STOPS flagging it — the finding must come from the constraint,
    not from noise. Also treat "0 operations tested" as REJECTED, never a pass.
 3. **Verify with Schemathesis** (the API trust gate):
+   Confirm the test target and allowed API operations with the QA before running.
    `node <qa-agent>/dist/index.js api --repo <repo> --spec tests/contract/<TICKET>.openapi.yaml --json`
    A clean `passed: true` over tested operations = the API upholds the contract.
    Any violation = the app violates the ticket → write a bug finding (step 2 of

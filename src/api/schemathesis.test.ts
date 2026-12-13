@@ -131,6 +131,18 @@ describe("interpretContractRun", () => {
     expect(r.failures).toHaveLength(0);
   });
 
+  it("does not accept a partial, interrupted or entirely skipped run", () => {
+    expect(interpretContractRun(1, "interrupted", JUNIT_PASS)).toMatchObject({
+      passed: false,
+      inconclusive: true,
+    });
+    const skipped = JUNIT_PASS.replace('skipped="0"', 'skipped="1"');
+    expect(interpretContractRun(0, "all skipped", skipped)).toMatchObject({
+      passed: false,
+      inconclusive: true,
+    });
+  });
+
   it("treats a vacuous contract (0 operations tested) as inconclusive, not a pass", () => {
     const r = interpretContractRun(0, "", JUNIT_EMPTY);
     expect(r.passed).toBe(false);

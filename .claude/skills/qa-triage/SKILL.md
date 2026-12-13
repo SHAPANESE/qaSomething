@@ -8,6 +8,11 @@ description: Use to diagnose test failures and flakiness — decide whether a fa
 For each failing/uncertain spec, classify WHY and record it. Does not write tests or
 bugs itself — it routes.
 
+For a structured task run, start with the saved classification and evidence.
+Check setup, browser request policy, assertion, and cleanup before diagnosing
+the product. A replay that stays inconclusive goes back to the verifier with
+its unresolved cause. Send a supported product failure to `qa-adjudicate`.
+
 ## Steps
 
 1. Read `<repo>/.qa-agent/runs/<latest>.json` (or run the failing spec now). For a

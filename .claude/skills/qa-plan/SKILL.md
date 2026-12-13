@@ -11,9 +11,9 @@ here — that is `qa-author`.
 
 ## Inputs to establish first
 
-- **Repo under test** (`--repo <path>`), and the **ticket = the oracle** (file or
-  Jira via the Atlassian MCP). No ticket → say so and ask; without a source of
-  truth you would freeze current bugs as "correct".
+- **Repo under test** (`--repo <path>`) and an approved source of expected behavior.
+  Use the ticket, acceptance criteria, or oracle supplied by the QA. When expected
+  behavior is missing, record a gap and ask for it before planning an assertion.
 - **The test lens** — UI, API, Security or Full sweep. Load `docs/qa-test-lens.md`
   and follow it. If the `qa` router already asked, reuse `state.json.lens`. If it
   did not and the request names no surface, ask the one question and WAIT. Default
@@ -75,7 +75,19 @@ prioritized item with only a happy case must be justified in plan.md.
 - **state.json** — set this ticket's phase to `planned`. Write it as:
   `{ "version": 1, "tickets": { "<TICKET>": { "ticketId": "<TICKET>", "phase": "planned", "lens": "ui", "updated": "<ISO8601>" } } }`.
 
+## Handing off a structured QA plan
+
+When the QA requests a CLI artifact, write one focused task under `qa-tasks/`
+or a campaign with the mapped acceptance criteria under `qa-features/`. Use
+the task and feature formats in the QASomething README. Put the approved
+expected behavior in `oracle` or the criteria, with `oracleChecks` where the
+check can be expressed mechanically. Include the approved target, actor, and
+safety limits. Present the manifest and open gaps to the QA before execution.
+
 ## Definition of done
+
+For a standalone manifest, hand off its path, expected outcome, and open gaps.
+For a casebook plan, verify the following artifacts:
 
 - plan.md shows an explicit risk ranking WITH discards.
 - cases.md covers non-happy categories (negatives/boundaries at minimum) for the

@@ -1,7 +1,11 @@
+import type { Sandbox } from "./sandbox.js";
+
 /** Runtime configuration for a single agent run. */
 export interface RunConfig {
   /** Absolute path to the repo under test. All commands run with this as cwd. */
   repoPath: string;
+  sandbox?: Sandbox;
+  preflightSpec?: string;
   /**
    * Directories (relative to repoPath) the agent is allowed to write to.
    * Any change outside these is reverted by the workspace guard after each

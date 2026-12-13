@@ -8,6 +8,11 @@ description: Use to produce the QA sign-off summary — what's covered by truste
 Reads the whole casebook and renders an honest release-readiness summary. The discard
 (what you chose NOT to test, and why) is part of the report.
 
+For a standalone task or campaign, summarize its own `result.json` and
+`report.md`. Cite the attempt or finding evidence and state any pending human
+review. Add it to casebook coverage only where a result is linked to a case
+and its acceptance criterion.
+
 ## Steps
 
 1. Read `cases.md`, `gaps.md`, `runs/<latest>.json`, and `findings/` from

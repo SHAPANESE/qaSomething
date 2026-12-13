@@ -31,7 +31,8 @@ def write(rows):
 def run(rows, scores):
     calls = []
 
-    def fake_ask(state):
+    def fake_ask(state, *, share_synthetic):
+        assert share_synthetic
         calls.append(json.dumps(state, sort_keys=True))
         return scores
 
@@ -39,7 +40,7 @@ def run(rows, scores):
     try:
         out = io.StringIO()
         with redirect_stdout(out):
-            jev.calibrate(write(rows))
+            jev.calibrate(write(rows), share_synthetic=True)
         return calls, out.getvalue()
     finally:
         jev.ask = real
@@ -60,5 +61,17 @@ assert "<-- off" not in out, f"a band with n=1 was flagged off:\n{out}"
 rows = [(A, "label_mismatch", False)] * 3
 calls, out = run(rows, dict.fromkeys(RULES, 0.9))
 assert "<-- off" in out, f"claimed 0.9 against 0.00 actual was not flagged:\n{out}"
+
+try:
+    jev.ask(A)
+except SystemExit as error:
+    assert "opt in" in str(error)
+else:
+    raise AssertionError("A provider request requires explicit opt-in")
+
+assert jev.check({
+    "fields": [{"label": "Password", "value": "private value"}],
+    "messages": ["Contact qa@example.test or visit https://example.test/token"],
+}) == {"fields": [], "messages": ["Contact [redacted] or visit [redacted]"]}
 
 print("ok")

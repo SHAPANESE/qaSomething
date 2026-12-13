@@ -1,0 +1,5 @@
+FROM node:22-bookworm
+WORKDIR /opt/qa
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/qa/browsers
+COPY package.json package-lock.json ./
+RUN npm ci && npx playwright install --with-deps chromium

@@ -6,6 +6,12 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
+    files: [".claude/skills/qa-explain/assets/annotate.js"],
+    languageOptions: { globals: { document: "readonly", Node: "readonly" } },
+    // The browser evaluates this file as a function expression.
+    rules: { "@typescript-eslint/no-unused-expressions": "off" },
+  },
+  {
     rules: {
       "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }],
     },

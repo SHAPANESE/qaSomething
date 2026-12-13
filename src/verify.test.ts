@@ -139,6 +139,12 @@ describe("interpretRun — JSON reporter", () => {
     expect(r.passed).toBe(false);
   });
 
+  it("rejects retries and reports with no executed tests", () => {
+    for (const output of [pwJson({ flaky: 1 }), pwJson({}), "1 skipped", "1 flaky"]) {
+      expect(interpretRun(0, output)).toMatchObject({ passed: false, inconclusive: true });
+    }
+  });
+
   it("falls back to the line reporter when no JSON is present", () => {
     const r = interpretRun(0, "Running 1 test\n  1 passed (1.2s)");
     expect(r.passed).toBe(true);

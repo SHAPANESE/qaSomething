@@ -88,7 +88,10 @@ export function compileSequence(
   mutation = false,
 ): string {
   const actions = sequence.actions
-    .map((action) => `  // action:${action.id} — ${action.intent}\n${indent(action.code)}`)
+    .map(
+      (action) =>
+        `  // action:${action.id} — ${action.intent}\n    qaEvidence.lastAction = ${JSON.stringify(action.id)};\n${indent(action.code)}`,
+    )
     .join("\n\n");
   const cleanup = (sequence.cleanup ?? [])
     .map((action) => `    // cleanup:${action.id} â€” ${action.intent}\n${indent(action.code)}`)
@@ -105,29 +108,47 @@ export function compileSequence(
     ? `\n    // mutation â€” ${sequence.mutation!.intent}\n${indent(sequence.mutation!.code)}\n`
     : "";
   const title = mutation ? `${sequence.title} [mutation]` : sequence.title;
+  const guarded = options.baseUrl !== undefined || options.maxRequests !== undefined;
+  const targetOrigin =
+    options.baseUrl === undefined ? "undefined" : JSON.stringify(new URL(options.baseUrl).origin);
   const structuredChecks = (options.oracleChecks ?? [])
-    .map((check) => {
+    .map((check, index) => {
+      const checked = (statement: string) =>
+        `    await checkOracle(${JSON.stringify(`${check.kind}:${index}`)}, async () => { ${statement} });`;
       if (check.kind === "url_matches")
-        return `    await expect(page).toHaveURL(new RegExp(${JSON.stringify(check.pattern)}));`;
+        return checked(`await expect(page).toHaveURL(new RegExp(${JSON.stringify(check.pattern)}));`);
       if (check.kind === "text_visible")
-        return `    await expect(page.getByText(${JSON.stringify(check.text)}, { exact: ${check.exact} })).toBeVisible();`;
+        return checked(
+          `await expect(page.getByText(${JSON.stringify(check.text)}, { exact: ${check.exact} })).toBeVisible();`,
+        );
       if (check.kind === "input_value")
-        return `    await expect(page.locator(${JSON.stringify(check.selector)})).toHaveValue(${JSON.stringify(check.value)});`;
+        return checked(
+          `await expect(page.locator(${JSON.stringify(check.selector)})).toHaveValue(${JSON.stringify(check.value)});`,
+        );
       if (check.kind === "visual_snapshot")
-        return `    await expect(page).toHaveScreenshot(${JSON.stringify(check.name)}, { maxDiffPixels: ${check.maxDiffPixels} });`;
+        return checked(
+          `await expect(page).toHaveScreenshot(${JSON.stringify(check.name)}, { maxDiffPixels: ${check.maxDiffPixels} });`,
+        );
       if (check.kind === "network_request")
-        return `    expect(qaEvidence.responses.some(response => response.method === ${JSON.stringify(check.method)} && new URL(response.url).pathname === ${JSON.stringify(check.path)} && response.status === ${check.status})).toBe(true);`;
-      return "    expect(qaEvidence.pageErrors).toEqual([]);";
+        return checked(
+          `expect(qaEvidence.responses.some(response => response.method === ${JSON.stringify(check.method)} && new URL(response.url).pathname === ${JSON.stringify(check.path)} && response.status === ${check.status})).toBe(true);`,
+        );
+      return checked("expect(qaEvidence.pageErrors).toEqual([]);");
     })
     .join("\n");
   return `import { test, expect } from "@playwright/test";
 ${useLine}
+${guarded ? 'test.use({ serviceWorkers: "block" });' : ""}
 
 test(${JSON.stringify(title)}, async ({ page }, testInfo) => {
   const qaEvidence = {
     channels: ["ui", "network", "console"] as Array<"ui" | "network" | "console" | "screenshot">,
     oracleReached: false,
-    responses: [] as Array<{ method: string; url: string; status: number }>,
+    oracleStatus: "not_reached" as "not_reached" | "passed" | "failed" | "error",
+    failedCheck: undefined as string | undefined,
+    lastAction: undefined as string | undefined,
+    networkBlocked: false,
+    responses: [] as Array<{ method: string; url: string; status: number; actionId?: string }>,
     console: [] as Array<{ type: string; text: string }>,
     pageErrors: [] as string[],
     cleanupErrors: [] as string[],
@@ -135,25 +156,63 @@ test(${JSON.stringify(title)}, async ({ page }, testInfo) => {
     finalUrl: undefined as string | undefined,
     pageTitle: undefined as string | undefined,
   };
-  page.on("response", response => qaEvidence.responses.push({
-    method: response.request().method(), url: response.url(), status: response.status()
-  }));
-  page.on("request", () => qaEvidence.requestCount++);
+  const requestActions = new WeakMap<import("@playwright/test").Request, string>();
+  let captureActionRequests = true;
+  page.on("request", request => {
+    if (captureActionRequests && qaEvidence.lastAction !== undefined) requestActions.set(request, qaEvidence.lastAction);
+${guarded ? "" : "    qaEvidence.requestCount++;\n"}  });
+  page.on("response", response => {
+    const actionId = requestActions.get(response.request());
+    qaEvidence.responses.push({ method: response.request().method(), url: response.url(), status: response.status(), ...(actionId === undefined ? {} : { actionId }) });
+  });
   page.on("console", message => {
     if (["error", "warning"].includes(message.type())) qaEvidence.console.push({ type: message.type(), text: message.text() });
   });
   page.on("pageerror", error => qaEvidence.pageErrors.push(error.message));
-  let oraclePassed = false;
+  const checkOracle = async (id: string, check: () => Promise<void>) => {
+    qaEvidence.oracleReached = true;
+    try {
+      await check();
+    } catch (error) {
+      qaEvidence.oracleStatus = error instanceof Error && "matcherResult" in error ? "failed" : "error";
+      qaEvidence.failedCheck = id;
+      throw error;
+    }
+  };
   try {
 ${mutationSetup}
+${
+  guarded
+    ? `    const origin: string | undefined = ${targetOrigin};
+    const budget: number | undefined = ${options.maxRequests ?? "undefined"};
+    const context = page.context();
+    const seen = new WeakSet<import("@playwright/test").Request>();
+    const guard = async (route: import("@playwright/test").Route) => {
+      const request = route.request();
+      if (seen.has(request)) return route.fallback();
+      seen.add(request);
+      const url = new URL(request.url());
+      if ((origin !== undefined && url.origin !== origin) ||
+          (budget !== undefined && qaEvidence.requestCount >= budget)) {
+        qaEvidence.networkBlocked = true;
+        await route.abort("blockedbyclient");
+        return;
+      }
+      qaEvidence.requestCount++;
+      await route.fallback();
+    };
+    await context.route("**/*", guard);
+    await page.route("**/*", guard);`
+    : ""
+}
 ${actions}
 
     // oracle — ${sequence.assertion.intent}
-    qaEvidence.oracleReached = true;
+    await checkOracle("assertion", async () => {
 ${indent(sequence.assertion.code)}
+    });
 ${structuredChecks}
-${options.maxRequests === undefined ? "" : `    expect(qaEvidence.requestCount).toBeLessThanOrEqual(${options.maxRequests});\n`}
-    oraclePassed = true;
+    qaEvidence.oracleStatus = "passed";
   } finally {
     qaEvidence.finalUrl = page.url();
     qaEvidence.pageTitle = await page.title().catch(() => undefined);
@@ -163,6 +222,7 @@ ${options.maxRequests === undefined ? "" : `    expect(qaEvidence.requestCount).
       await testInfo.attach("qa-final-page", { body: screenshot, contentType: "image/png" });
     }
     let cleanupError: unknown;
+    captureActionRequests = false;
     try {
 ${cleanup || "      // No cleanup actions declared."}
     } catch (error) {
@@ -171,7 +231,8 @@ ${cleanup || "      // No cleanup actions declared."}
     }
     console.log("__QA_EVIDENCE__" + JSON.stringify(qaEvidence));
     await testInfo.attach("qa-evidence", { body: JSON.stringify(qaEvidence, null, 2), contentType: "application/json" });
-    if (cleanupError !== undefined && oraclePassed) throw cleanupError;
+    if (cleanupError !== undefined && qaEvidence.oracleStatus === "passed") throw cleanupError;
+    if (qaEvidence.networkBlocked && qaEvidence.oracleStatus === "passed") throw new Error("Browser request blocked by task policy");
   }
 });
 `;

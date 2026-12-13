@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderTaskReport } from "./report.js";
+import { findingEvidenceReference, renderTaskReport } from "./report.js";
 import type { TaskRunResult } from "./runner.js";
 
 describe("renderTaskReport", () => {
@@ -29,7 +29,17 @@ describe("renderTaskReport", () => {
           evidence: {
             channels: ["ui"],
             oracleReached: true,
-            responses: [],
+            oracleStatus: "failed",
+            lastAction: "submit",
+            failedCheck: "network_request:0",
+            responses: [
+              {
+                method: "POST",
+                url: "http://localhost/tasks?private=ignored",
+                status: 500,
+                actionId: "submit",
+              },
+            ],
             console: [],
             pageErrors: [],
           },
@@ -42,6 +52,7 @@ describe("renderTaskReport", () => {
         reason: "Failed.",
       },
       artifactsDir: ".qa-agent/task-runs/run-1",
+      reportFile: "report.md",
     };
     const report = renderTaskReport(
       { version: 1, id: "create-task", goal: "Create", oracle: "One task" },
@@ -50,7 +61,18 @@ describe("renderTaskReport", () => {
     expect(report).toContain("# QA task: create-task");
     expect(report).toContain("**Oracle:** One task");
     expect(report).toContain("## Mutation proof");
-    expect(report).toContain("channels=ui");
+    expect(report).toContain("Channels: ui");
     expect(report).toContain("[log](attempt-1.log)");
+    expect(report).toContain("#### Attempt 1 request 1");
+    expect(report).toContain("POST http://localhost/tasks → 500");
+    expect(report).not.toContain("private=ignored");
+    expect(findingEvidenceReference({ ...result, status: "failed" })).toEqual({
+      attempt: 1,
+      report: ".qa-agent/task-runs/run-1/report.md#attempt-1",
+      log: ".qa-agent/task-runs/run-1/attempt-1.log",
+      actionId: "submit",
+      checkId: "network_request:0",
+      request: ".qa-agent/task-runs/run-1/report.md#attempt-1-request-1",
+    });
   });
 });

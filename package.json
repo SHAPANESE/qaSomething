@@ -36,6 +36,7 @@
     "coverage": "vitest run --coverage",
     "dry-run": "tsx scripts/dry-run.mts",
     "evals": "tsx scripts/run-evals.mts evals/login-app.eval.json && tsx scripts/run-evals.mts evals/task-app.eval.json",
+    "evals:agent": "tsx scripts/run-agent-evals.mts",
     "task-e2e": "node dist/index.js task run --repo fixtures/task-app --file qa-tasks/create-task-evidence.json --json",
     "lint": "eslint .",
     "format": "prettier --write .",

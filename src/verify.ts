@@ -1,6 +1,7 @@
 import { execa } from "execa";
 import path from "node:path";
 import { agentEnv } from "./shell.js";
+import { runSandboxed, type Sandbox } from "./sandbox.js";
 
 /**
  * Harness-enforced trust gates. The agent's word is not evidence — these run
@@ -35,9 +36,13 @@ export interface TestRunResult {
 export interface RuntimeEvidence {
   channels: Array<"ui" | "network" | "console" | "screenshot">;
   oracleReached: boolean;
+  oracleStatus?: "not_reached" | "passed" | "failed" | "error";
+  failedCheck?: string;
+  lastAction?: string;
+  networkBlocked?: boolean;
   finalUrl?: string;
   pageTitle?: string;
-  responses: Array<{ method: string; url: string; status: number }>;
+  responses: Array<{ method: string; url: string; status: number; actionId?: string }>;
   console: Array<{ type: string; text: string }>;
   pageErrors: string[];
   cleanupErrors?: string[];
@@ -232,8 +237,13 @@ function interpretLineOutput(exitCode: number | null, output: string): TestRunRe
   const failedMatch = output.match(COUNT_RE("failed"));
   const passedCount = passedMatch ? Number.parseInt(passedMatch[1] ?? "0", 10) : 0;
   const failedCount = failedMatch ? Number.parseInt(failedMatch[1] ?? "0", 10) : 0;
-  const inconclusive = looksInconclusive(output, exitCode);
   const evidence = parseRuntimeEvidence(output);
+  const inconclusive =
+    exitCode === null ||
+    looksInconclusive(output, exitCode) ||
+    (passedCount === 0 && failedCount === 0) ||
+    Number(COUNT_RE("flaky").exec(output)?.[1] ?? 0) > 0 ||
+    evidence?.networkBlocked === true;
   return {
     passed: exitCode === 0 && failedCount === 0 && !inconclusive,
     exitCode,
@@ -257,9 +267,14 @@ export function interpretRun(exitCode: number | null, output: string): TestRunRe
   // An env failure can still emit a (near-empty) report; the text signals on the
   // full output — which includes stderr like "Executable doesn't exist" — remain
   // the authority on "couldn't run", so we keep checking them alongside the JSON.
-  const inconclusive = looksInconclusive(output, exitCode);
   const errorText = report.errorMessages.join("\n\n");
   const evidence = parseRuntimeEvidence(output);
+  const inconclusive =
+    exitCode === null ||
+    looksInconclusive(output, exitCode) ||
+    report.flaky > 0 ||
+    report.expected + report.unexpected === 0 ||
+    evidence?.networkBlocked === true;
   return {
     passed: exitCode === 0 && report.unexpected === 0 && !inconclusive,
     exitCode,
@@ -302,7 +317,16 @@ export type MutationVerdict =
  * fails before any assertion runs and proves nothing about the assertion.
  */
 export function mutationFailureProvesOracle(run: TestRunResult): boolean {
-  return !run.passed && run.inconclusive !== true && run.evidence?.oracleReached !== false;
+  const evidence = run.evidence;
+  return (
+    !run.passed &&
+    run.inconclusive !== true &&
+    evidence?.networkBlocked !== true &&
+    !evidence?.cleanupErrors?.length &&
+    (evidence?.oracleStatus === undefined
+      ? evidence?.oracleReached !== false
+      : evidence.oracleStatus === "failed" && evidence.failedCheck !== undefined)
+  );
 }
 
 /** Pure: check real→pass / mutation→fail polarity. */
@@ -432,25 +456,36 @@ export async function verifyAll(
  * resolves the repo's own Playwright binary and handles Windows `.cmd`
  * resolution, so no shell is needed at all.
  */
-export function playwrightRunner(repoPath: string, timeoutMs: number, project?: string): TestRunner {
+export function playwrightRunner(
+  repoPath: string,
+  timeoutMs: number,
+  project?: string,
+  sandbox?: Sandbox,
+): TestRunner {
   return async (specFile) => {
     const rel = path.relative(repoPath, specFile).split(path.sep).join("/") || specFile;
-    const res = await execa(
-      "playwright",
-      ["test", rel, "--reporter=json", ...(project === undefined ? [] : ["--project", project])],
-      {
-        cwd: repoPath,
-        timeout: timeoutMs,
-        reject: false,
-        preferLocal: true,
-        localDir: repoPath,
-        // Specs are model-authored Node code; keep the user's secrets out of reach.
-        env: agentEnv(),
-        extendEnv: false,
-        // Keep the JSON report on stdout even if it's large.
-        maxBuffer: 64 * 1024 * 1024,
-      },
-    );
+    const args = [
+      "test",
+      rel,
+      "--reporter=json",
+      "--retries=0",
+      ...(project === undefined ? [] : ["--project", project]),
+    ];
+    const res =
+      sandbox === undefined
+        ? await execa("playwright", args, {
+            cwd: repoPath,
+            timeout: timeoutMs,
+            reject: false,
+            preferLocal: true,
+            localDir: repoPath,
+            // Specs are model-authored Node code; keep the user's secrets out of reach.
+            env: agentEnv(),
+            extendEnv: false,
+            // Keep the JSON report on stdout even if it's large.
+            maxBuffer: 64 * 1024 * 1024,
+          })
+        : await runSandboxed(sandbox, "playwright", args, timeoutMs);
     const output = `${res.stdout ?? ""}\n${res.stderr ?? ""}`;
     return interpretRun(typeof res.exitCode === "number" ? res.exitCode : null, output);
   };

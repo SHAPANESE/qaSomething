@@ -13,12 +13,34 @@ export interface Model {
   generate(system: string, messages: Message[]): Promise<string>;
 }
 
+export class ModelProviderError extends Error {}
+
+export function describeModelFailure(model: Model, error: unknown): string {
+  return error instanceof ModelProviderError
+    ? error.message
+    : `Model ${model.id} could not respond. Check the provider connection and credentials.`;
+}
+
 /**
  * The prompt carries untrusted page and command output, and `claude -p` otherwise
  * inherits the user's tools, MCP servers and permission mode. Strip both so a
  * prompt injection cannot act through the inner CLI and bypass screenCommand.
  */
 export const CLAUDE_CLI_ARGS = ["-p", "--output-format", "text", "--tools", "", "--strict-mcp-config"];
+
+async function callClaude(prompt: string): Promise<string> {
+  const result = await execa("claude", CLAUDE_CLI_ARGS, { input: prompt, reject: false, timeout: 300_000 });
+  if (result.timedOut) throw new ModelProviderError("Claude Code timed out before returning a response.");
+  if (result.exitCode !== 0) {
+    throw new ModelProviderError(
+      `Claude Code exited with ${result.exitCode ?? "no exit code"}. Check the CLI and its session.`,
+    );
+  }
+  const text = String(result.stdout ?? "");
+  if (!text.trim())
+    throw new ModelProviderError("Claude Code returned an empty response. Check the CLI session.");
+  return text;
+}
 
 /**
  * Subscription-backed model: shells out to the local Claude Code CLI (`claude -p`)
@@ -42,12 +64,7 @@ export function claudeCliModel(): Model {
         "\n===== CONVERSATION =====\n" + convo,
         "\n===== YOUR TURN (one action only) =====",
       ].join("\n");
-      const res = await execa("claude", CLAUDE_CLI_ARGS, {
-        input: prompt,
-        reject: false,
-        timeout: 300_000,
-      });
-      return String(res.stdout ?? "");
+      return callClaude(prompt);
     },
   };
 }
@@ -69,12 +86,7 @@ export function claudeCliTextModel(): Model {
         "\n===== CONVERSATION =====\n" + convo,
         "\n===== YOUR RESPONSE =====",
       ].join("\n");
-      const result = await execa("claude", CLAUDE_CLI_ARGS, {
-        input: prompt,
-        reject: false,
-        timeout: 300_000,
-      });
-      return String(result.stdout ?? "");
+      return callClaude(prompt);
     },
   };
 }
