@@ -35,7 +35,16 @@ const result = await runTask({
   preflightSpec,
 });
 if (result.status !== "passed") {
-  throw new Error(`${result.reason} See ${path.join(sandbox.repoPath, result.artifactsDir)}.`);
+  const reportDir = path.join(sandbox.repoPath, result.artifactsDir);
+  const logs = [
+    ...(result.preflight?.passed === false ? [result.preflight.outputFile] : []),
+    ...result.attempts.map((attempt) => attempt.outputFile),
+    ...(result.mutation?.attempts.map((attempt) => attempt.outputFile) ?? []),
+  ];
+  for (const file of logs) {
+    console.error(`${file}:\n${await readFile(path.join(reportDir, file), "utf8")}`);
+  }
+  throw new Error(`${result.reason} See ${reportDir}.`);
 }
 console.log(`Isolated browser fixture verified in ${sandbox.repoPath}.`);
 
