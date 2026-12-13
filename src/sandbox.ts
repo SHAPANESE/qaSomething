@@ -9,6 +9,8 @@ export interface Sandbox {
   image: string;
 }
 
+export const SANDBOX_PLAYWRIGHT_OUTPUT = "/tmp/qa-playwright-results";
+
 const LOCAL_IMAGE = /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$/;
 
 function inside(root: string, file: string): string {
@@ -110,7 +112,7 @@ export async function runSandboxed(
   const directories = [
     ...new Set(writable.map((dir) => (dir === ".qa-agent" ? ".qa-agent/task-work" : dir))),
   ];
-  for (const dir of [...directories, "node_modules", "test-results"]) {
+  for (const dir of [...directories, "node_modules"]) {
     const local = path.resolve(sandbox.repoPath, dir);
     const relative = inside(sandbox.repoPath, local).split(path.sep).join("/");
     if (
@@ -157,8 +159,6 @@ export async function runSandboxed(
         "/tmp:exec,mode=1777",
         "--tmpfs",
         `/workspace/node_modules:exec,${writableTmpfs}`,
-        "--tmpfs",
-        `/workspace/test-results:${writableTmpfs}`,
         "--env",
         "HOME=/tmp",
         "--env",

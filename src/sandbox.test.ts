@@ -57,7 +57,7 @@ describe("isolated execution", () => {
     expect(args).toContain("--network=none");
     const ownership = `uid=${process.getuid?.() ?? 1000},gid=${process.getgid?.() ?? 1000},mode=0755`;
     expect(args).toContain(`/workspace/node_modules:exec,${ownership}`);
-    expect(args).toContain(`/workspace/test-results:${ownership}`);
+    expect(args).toContain("/tmp:exec,mode=1777");
     expect(args).toContain(`type=bind,source=${repoPath},target=/workspace,readonly`);
     expect(args).toContain(`type=bind,source=${path.join(repoPath, "tests")},target=/workspace/tests`);
     expect(args.slice(-3)).toEqual(["bash", "-c", "pwd"]);

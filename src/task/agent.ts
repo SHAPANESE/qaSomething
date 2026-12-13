@@ -9,6 +9,7 @@ import { runCommand } from "../shell.js";
 import type { Message, Step } from "../types.js";
 import type { TestRunner } from "../verify.js";
 import { isGitRepo, listChangedPaths, revertDisallowedChanges } from "../workspace.js";
+import { SANDBOX_PLAYWRIGHT_OUTPUT } from "../sandbox.js";
 import { oracleFailureKey, runTask, type TaskMutationProof, type TaskRunResult } from "./runner.js";
 import { runPreflight, type PreflightResult } from "./preflight.js";
 import type { QATask } from "./schema.js";
@@ -58,7 +59,7 @@ Protocol: emit exactly one fenced bash block per turn, or one fenced done block.
 
 Rules:
 - Application source is read-only. Write only under ${config.allowedWriteDirs.join(", ")}.
-- Use Playwright code as your browser action. Probes are disposable; the final artifact is a deterministic Playwright test.
+- Use Playwright code as your browser action. Probes are disposable; the final artifact is a deterministic Playwright test.${config.sandbox === undefined ? "" : `\n- Use --output ${SANDBOX_PLAYWRIGHT_OUTPUT} when running Playwright tests.`}
 - Observe behavior through assertions, network, console, DOM, and screenshots where useful.
 - Use semantic locators and Playwright auto-waiting; never use arbitrary sleeps.
 - Do not invent expected behavior. Use the task oracle when present; otherwise only assert objective consistency.

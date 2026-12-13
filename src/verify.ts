@@ -1,7 +1,7 @@
 import { execa } from "execa";
 import path from "node:path";
 import { agentEnv } from "./shell.js";
-import { runSandboxed, type Sandbox } from "./sandbox.js";
+import { runSandboxed, SANDBOX_PLAYWRIGHT_OUTPUT, type Sandbox } from "./sandbox.js";
 
 /**
  * Harness-enforced trust gates. The agent's word is not evidence — these run
@@ -485,7 +485,12 @@ export function playwrightRunner(
             // Keep the JSON report on stdout even if it's large.
             maxBuffer: 64 * 1024 * 1024,
           })
-        : await runSandboxed(sandbox, "playwright", args, timeoutMs);
+        : await runSandboxed(
+            sandbox,
+            "playwright",
+            [...args, "--output", SANDBOX_PLAYWRIGHT_OUTPUT],
+            timeoutMs,
+          );
     const output = `${res.stdout ?? ""}\n${res.stderr ?? ""}`;
     return interpretRun(typeof res.exitCode === "number" ? res.exitCode : null, output);
   };
